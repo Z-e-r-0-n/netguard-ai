@@ -1,0 +1,211 @@
+import json
+import stat
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from netguard_ai.features import FEATURE_COLUMNS
+from netguard_ai.lifecycle import build_candidate, promote_candidate
+from netguard_ai.live import (
+    LiveStore,
+    correlate_incidents,
+    discover_closed_captures,
+    publish_dashboard,
+)
+from netguard_ai.model import save_artifact, score_features, train_detector
+
+
+def test_discover_closed_captures_ignores_current_and_metadata(tmp_path: Path):
+    dated = tmp_path / "2026" / "08" / "06"
+    dated.mkdir(parents=True)
+    (dated / "nfcapd.202608062100").write_bytes(b"closed")
+    (tmp_path / "nfcapd.current.123").write_bytes(b"current")
+    (tmp_path / ".nfstat").write_bytes(b"metadata")
+
+    captures = discover_closed_captures([tmp_path])
+
+    assert [path.name for path in captures] == ["nfcapd.202608062100"]
+
+
+def test_live_store_is_idempotent_and_publishes_dashboard(tmp_path: Path):
+    store = LiveStore(tmp_path / "state.sqlite3")
+    scored = pd.DataFrame(
+        [
+            {
+                "window_start": pd.Timestamp("2026-08-06T16:20:00Z"),
+                "exporter_id": "192.0.2.2",
+                "exporter_name": "nagarjun",
+                "observation_domain_id": "1",
+                "input_interface": "23",
+                "src_ip": "10.20.52.1",
+                "severity": "high",
+                "combined_alert": 1,
+                "model_alert": 1,
+                "rule_alert": 1,
+                "model_score": 0.3,
+                "rule_score": 2.0,
+                "rule_reasons": "unique_dst_ports",
+                "flow_count": 100,
+                "total_bytes": 5000,
+            }
+        ]
+    )
+    store.add_windows(scored)
+    store.add_windows(scored)
+    store.add_run("2026-08-06T16:20:00Z", "ok", 1, 1, 1, "test")
+    public = tmp_path / "public"
+
+    publish_dashboard(store, public)
+
+    status = json.loads((public / "api/status.json").read_text(encoding="utf-8"))
+    alerts = json.loads((public / "api/alerts.json").read_text(encoding="utf-8"))
+    incidents = json.loads((public / "api/incidents.json").read_text(encoding="utf-8"))
+    assert status["totals"]["windows"] == 1
+    assert status["totals"]["alerts"] == 1
+    assert status["totals"]["interfaces"] == 1
+    assert status["detector"]["both"] == 1
+    assert status["top_talkers"][0]["source_ip"] == "10.20.52.1"
+    assert status["interfaces"][0]["alerts"] == 1
+    assert len(alerts) == 1
+    assert len(incidents) == 1
+    assert incidents[0]["actionable"] is True
+    assert "Operations Console" in (public / "index.html").read_text(encoding="utf-8")
+    assert stat.S_IMODE((public / "api/status.json").stat().st_mode) == 0o640
+    assert stat.S_IMODE((public / "api/alerts.json").stat().st_mode) == 0o640
+    assert stat.S_IMODE((public / "api/incidents.json").stat().st_mode) == 0o640
+    store.close()
+
+
+def test_live_store_tracks_processed_capture_boundary(tmp_path: Path):
+    capture = tmp_path / "nfcapd.202608062200"
+    capture.write_bytes(b"capture")
+    store = LiveStore(tmp_path / "state.sqlite3")
+
+    store.mark_processed([capture])
+
+    assert store.processed_paths() == {str(capture.resolve())}
+    capture.unlink()
+    removed = store.prune(history_days=30)
+    assert removed["processed_files"] == 1
+    assert store.processed_paths() == set()
+    store.close()
+
+
+def test_live_store_prunes_expired_history(tmp_path: Path):
+    store = LiveStore(tmp_path / "state.sqlite3")
+    scored = pd.DataFrame(
+        [{
+            "window_start": pd.Timestamp("2026-01-01T00:00:00Z"),
+            "exporter_id": "192.0.2.2", "observation_domain_id": "1",
+            "input_interface": "1", "src_ip": "10.20.0.1", "severity": "normal",
+            "combined_alert": 0, "model_alert": 0, "rule_alert": 0,
+            "model_score": 0, "rule_score": 0, "flow_count": 1, "total_bytes": 1,
+        }]
+    )
+    store.add_windows(scored)
+    store.connection.execute(
+        "UPDATE windows SET recorded_at='2020-01-01T00:00:00+00:00'"
+    )
+    store.connection.commit()
+
+    removed = store.prune(history_days=30)
+
+    assert removed["windows"] == 1
+    assert store.dashboard_payload([])[0]["totals"]["windows"] == 0
+    store.close()
+
+
+def test_correlate_incidents_groups_recurrence_without_losing_detector_evidence():
+    base = {
+        "exporter_id": "192.0.2.2",
+        "input_interface": "26",
+        "src_ip": "10.20.57.228",
+        "severity": "medium",
+        "model_alert": 1,
+        "rule_alert": 0,
+        "model_score": 0.04,
+        "rule_score": 0.8,
+        "rule_reasons": "none",
+        "total_bytes": 1000,
+    }
+    alerts = [
+        {**base, "window_start": "2026-08-06T16:45:00+00:00"},
+        {
+            **base,
+            "window_start": "2026-08-06T16:50:00+00:00",
+            "severity": "high",
+            "rule_alert": 1,
+            "rule_score": 2.2,
+            "rule_reasons": "high_byte_volume",
+            "rule_ratio_high_byte_volume": 2.2,
+            "total_bytes": 2200,
+        },
+        {**base, "window_start": "2026-08-06T17:30:00+00:00"},
+    ]
+
+    incidents = correlate_incidents(alerts)
+
+    assert len(incidents) == 2
+    repeated = next(item for item in incidents if item["window_count"] == 2)
+    assert repeated["severity"] == "high"
+    assert repeated["model_alert"] == 1
+    assert repeated["rule_alert"] == 1
+    assert repeated["reported_bytes"] == 3200
+    assert repeated["actionable"] is True
+    assert repeated["observation_period_minutes"] == 5
+    assert "distinct five-minute observation periods" in " ".join(
+        repeated["priority_reasons"]
+    )
+    assert repeated["behavior_summary"] == "Byte-volume spike"
+    assert repeated["trigger_details"][0]["threshold"] == pytest.approx(1000)
+
+
+def test_candidate_lifecycle_requires_review_and_keeps_rollback(tmp_path: Path):
+    timestamps = pd.date_range("2026-08-01", periods=72, freq="5min", tz="UTC")
+    rows = []
+    for index, timestamp in enumerate(timestamps):
+        row = {
+            "window_start": timestamp,
+            "exporter_id": "192.0.2.2",
+            "exporter_name": "switch-a",
+            "observation_domain_id": "1",
+            "input_interface": "25" if index % 2 else "26",
+            "src_ip": f"10.20.0.{index % 12 + 1}",
+        }
+        row.update(
+            {
+                column: float(index % 9 + offset + 1)
+                for offset, column in enumerate(FEATURE_COLUMNS)
+            }
+        )
+        rows.append(row)
+    features = pd.DataFrame(rows)
+    champion = train_detector(features.iloc[:48], contamination=0.03)
+    champion_path = tmp_path / "champion.joblib"
+    candidate_path = tmp_path / "candidate.joblib"
+    report_path = tmp_path / "candidate.json"
+    rollback_path = tmp_path / "previous.joblib"
+    save_artifact(champion, champion_path)
+
+    store = LiveStore(tmp_path / "state.sqlite3")
+    store.add_windows(score_features(features, champion))
+    store.close()
+
+    report = build_candidate(
+        tmp_path / "state.sqlite3",
+        champion_path,
+        candidate_path,
+        report_path,
+        minimum_training_days=0.05,
+        holdout_hours=2,
+        contamination=0.01,
+    )
+
+    assert report["decision"] == "manual-review-required"
+    assert report["holdout"]["windows"] >= 12
+    assert candidate_path.is_file()
+    previous = champion_path.read_bytes()
+    promote_candidate(champion_path, candidate_path, rollback_path)
+    assert rollback_path.read_bytes() == previous
+    assert champion_path.read_bytes() == candidate_path.read_bytes()

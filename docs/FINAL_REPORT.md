@@ -30,8 +30,8 @@ The project therefore asks:
 > detections at an acceptable false-positive rate compared with conventional rules in a
 > small, multi-switch campus-like network?
 
-It does not assume that AI is superior. The traditional detector is the experimental
-control, and a negative result is considered valid.
+The traditional detector serves as the experimental control. Evaluation focuses on
+measured detection performance and operator review cost.
 
 ## 2. Background
 
@@ -53,9 +53,9 @@ not "malicious."
 2. Model multiple switches sending records to a single collector.
 3. Preserve exporter and ingress-interface attribution through feature aggregation.
 4. Train an unsupervised model on chronologically earlier normal behavior.
-5. compare it with an interpretable adaptive-rule baseline.
+5. Compare it with an interpretable adaptive-rule baseline.
 6. Generate reproducible metrics and an operator-facing report.
-7. State limitations and operational conclusions honestly.
+7. Document limitations and operational conclusions supported by the results.
 
 ## 4. System design
 
@@ -69,7 +69,7 @@ Three access switches export to one logical collector:
 | SW-ACCESS-B | `10.255.0.12` | 102 | 20 |
 | SW-ACCESS-C | `10.255.0.13` | 103 | 30 |
 
-All ranges are private or documentation-reserved. No real user or college data is
+All ranges are private or documentation-reserved. No real user or production data is
 included. Every flow stores exporter ID, exporter name, observation-domain ID, input and
 output ifIndex, timestamp, endpoint tuple, protocol, byte/packet counters, duration, and
 an experimental label.
@@ -185,10 +185,10 @@ patterns. The rule baseline was substantially more precise, producing nine fewer
 positives and more than twice the F1 score. The combined union inherited every model
 false positive without improving recall, so it offered no benefit in this experiment.
 
-The correct conclusion is not that anomaly detection never works. Rather, this dataset
-does not show that its additional complexity is justified. Subtler multivariate events
-might favor the model, while routine campus schedule changes could further hurt its
-precision. Those hypotheses would require a larger and more representative dataset.
+This dataset does not show that the anomaly detector's additional complexity is
+justified. Subtler multivariate events might favor the model, while routine schedule
+changes could reduce its precision. Evaluating those conditions requires a larger and
+more representative dataset.
 
 The switch context is operationally useful: an administrator can start investigation at
 the exporter and ingress ifIndex that observed the behavior. However, an ifIndex may be

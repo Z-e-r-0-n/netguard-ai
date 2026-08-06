@@ -47,6 +47,11 @@ class RuleBaseline:
                 "rule_score": ratios.max(axis=1).replace([np.inf, -np.inf], 0).fillna(0),
                 "rule_alert": (ratios >= 1.0).any(axis=1).astype(int),
                 "rule_reasons": reasons,
+                **{
+                    f"rule_ratio_{name}": ratios[name]
+                    .replace([np.inf, -np.inf], 0)
+                    .fillna(0)
+                    for name in RULE_FEATURES
+                },
             }
         )
-

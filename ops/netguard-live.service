@@ -1,0 +1,18 @@
+[Unit]
+Description=NetGuard AI five-minute flow analysis cycle
+After=nfsen.service
+Wants=nfsen.service
+ConditionPathExists=/var/lib/netguard-ai/netguard_model.joblib
+
+[Service]
+Type=oneshot
+User=netflow
+Group=www-data
+WorkingDirectory=/opt/netguard-ai
+EnvironmentFile=/etc/netguard-ai/netguard.env
+ExecStart=/opt/netguard-ai/.venv/bin/netguard-ai live-cycle --capture-dir ${NETGUARD_CAPTURE_DIR} --state-dir /var/lib/netguard-ai --database /var/lib/netguard-ai/netguard.sqlite3 --model /var/lib/netguard-ai/netguard_model.joblib --public-dir /var/www/html/netguard --inventory /etc/netguard-ai/inventory.csv --timezone ${NETGUARD_TIMEZONE} --prefer-receive-time --history-days 30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/netguard-ai /var/www/html/netguard

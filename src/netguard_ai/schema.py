@@ -115,11 +115,15 @@ def anonymize_addresses(frame: pd.DataFrame, salt: str) -> pd.DataFrame:
     """Pseudonymize IPs while preserving repeatable device relationships."""
     result = frame.copy()
     for column, prefix in (("src_ip", "src"), ("dst_ip", "dst"), ("exporter_id", "exp")):
-        result[column] = result[column].map(
-            lambda value: f"{prefix}-{hashlib.sha256((salt + str(value)).encode()).hexdigest()[:12]}"
-        )
+        result[column] = result[column].map(lambda value: pseudonymize_value(value, salt, prefix))
     result["exporter_name"] = result["exporter_id"]
     return result
+
+
+def pseudonymize_value(value, salt: str, prefix: str) -> str:
+    """Create the deterministic pseudonym used by exported presentation artifacts."""
+    digest = hashlib.sha256((salt + str(value)).encode()).hexdigest()[:12]
+    return f"{prefix}-{digest}"
 
 
 def read_flows(path: str, anonymize_salt: str | None = None) -> pd.DataFrame:

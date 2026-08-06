@@ -4,6 +4,7 @@ from netguard_ai.demo import generate_demo
 from netguard_ai.evaluation import evaluate
 from netguard_ai.features import FEATURE_COLUMNS, aggregate_flows
 from netguard_ai.model import load_artifact, save_artifact, score_features, train_detector
+from netguard_ai.report import write_report
 from netguard_ai.schema import normalize_flows
 
 
@@ -45,3 +46,32 @@ def test_same_source_from_two_exporters_is_not_merged():
 
     assert len(windows) == 2
     assert set(windows["exporter_id"]) == {flows.iloc[0]["exporter_id"], "10.255.0.99"}
+
+
+def test_training_is_invariant_to_feature_row_order():
+    flows = normalize_flows(generate_demo(seed=11, minutes=60))
+    features = aggregate_flows(flows)
+    shuffled = features.sample(frac=1, random_state=99).reset_index(drop=True)
+
+    ordered_artifact = train_detector(features, random_state=11)
+    shuffled_artifact = train_detector(shuffled, random_state=11)
+    ordered_scores = score_features(features, ordered_artifact)
+    shuffled_scores = score_features(features, shuffled_artifact)
+
+    assert ordered_scores["model_alert"].equals(shuffled_scores["model_alert"])
+    assert ordered_scores["model_score"].equals(shuffled_scores["model_score"])
+
+
+def test_unlabelled_report_uses_candidate_counts_without_inventing_incidents(tmp_path: Path):
+    flows = normalize_flows(generate_demo(seed=13, minutes=20).drop(columns="label"))
+    features = aggregate_flows(flows)
+    artifact = train_detector(features, contamination=0.1, random_state=13)
+    scored = score_features(features, artifact)
+    destination = tmp_path / "report.html"
+
+    write_report(scored, {}, destination)
+
+    document = destination.read_text(encoding="utf-8")
+    assert "candidates" in document
+    assert "Detector agreement" in document
+    assert ">—</td>" in document
