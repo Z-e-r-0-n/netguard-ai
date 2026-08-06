@@ -1,0 +1,19 @@
+[Unit]
+Description=NfSen flow collector, profiler, and backend
+Documentation=file:/var/www/html/nfsen/doc
+Wants=network-online.target
+After=network-online.target
+Conflicts=nfdump.service nfdump@default.service
+
+[Service]
+Type=forking
+PIDFile=/data/nfsen/var/run/nfsend.pid
+ExecStart=/data/nfsen/bin/nfsen start
+ExecReload=/data/nfsen/bin/nfsen reload
+ExecStop=/data/nfsen/bin/nfsen stop
+TimeoutStartSec=60
+TimeoutStopSec=60
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

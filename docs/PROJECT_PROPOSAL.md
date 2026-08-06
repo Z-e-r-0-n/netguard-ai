@@ -2,9 +2,9 @@
 
 ## Abstract
 
-Small campus networks are commonly operated through established monitoring,
-configuration, and manual troubleshooting practices. Those methods remain effective,
-but static thresholds can miss unusual combinations of otherwise ordinary values.
+Small networks commonly rely on established monitoring, configuration, and manual
+troubleshooting practices. Static thresholds remain useful but can miss unusual
+combinations of otherwise ordinary values.
 This project develops and evaluates an unsupervised anomaly-detection layer over
 NetFlow/IPFIX metadata. An Isolation Forest is trained on a reviewed baseline period
 and compared with robust conventional thresholds. The system produces explainable,
@@ -13,10 +13,10 @@ model adds useful signal—not to assume that machine learning is automatically 
 
 ## Problem statement
 
-The college already has flow exporters and operational monitoring, but has no measured
-answer to whether learned behavioral detection improves incident discovery at its
-scale. Labelled attack data is scarce, device behavior varies by schedule, and excessive
-false positives would add work for a small administration team.
+The target environment already has flow exporters and operational monitoring, but the
+incremental value of learned behavioral detection has not been measured. Labelled
+attack data is scarce, device behavior varies by schedule, and excessive false
+positives would add work for a small administration team.
 
 ## Objectives
 
@@ -47,13 +47,13 @@ false positives would add work for a small administration team.
 - Comparative evaluation JSON/CSV and HTML operator report.
 - Pilot methodology, ethics/authorization record, results, limitations, and conclusion.
 
-## Novelty and value
+## Expected contribution
 
-The contribution is a deployment-aware comparative study grounded in an actual campus
+The work provides a deployment-aware comparison grounded in an operational network
 workflow. It integrates existing telemetry, a learned multivariate detector, an
 interpretable control, privacy measures, and measurement of administrative burden.
-Concluding that ML provides limited benefit would still be a useful negative result
-because it prevents unnecessary operational complexity.
+The evaluation determines whether the learned detector provides enough additional
+signal to justify its operational complexity.
 
 ## Boundaries
 
@@ -73,11 +73,10 @@ access-controlled; publications use pseudonyms and aggregated evidence.
 | Median review time | measured | measured | measured |
 | Useful unique alerts | reviewed | reviewed | reviewed |
 
-## Viva/defense summary
+## Technical rationale
 
-"Traditional monitoring is the control, not something I discarded. I trained an
-unsupervised detector because the network lacks a large, trustworthy attack-labelled
-dataset. I used chronological separation to avoid leakage, compared both approaches,
-and kept a human in the loop. The result tells us whether ML earns its maintenance cost
-for this particular environment."
-
+Traditional monitoring serves as the experimental control. An unsupervised detector
+is appropriate because the network lacks a large, trustworthy attack-labelled dataset.
+Chronological separation prevents test-data leakage, and all alerts remain subject to
+human review. The comparison measures whether the detector's additional signal
+justifies its maintenance and review cost in the target environment.

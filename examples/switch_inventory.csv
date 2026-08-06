@@ -1,0 +1,8 @@
+exporter_id,observation_domain_id,input_interface,exporter_name,site,device_role,interface_name,interface_description,vlan,neighbor,criticality
+10.255.0.11,,,SW-ACCESS-A,Academic Block A,access-switch,,,,,medium
+10.255.0.11,101,117,SW-ACCESS-A,Academic Block A,access-switch,GigabitEthernet0/17,Lab access port,10,,medium
+10.255.0.11,101,48,SW-ACCESS-A,Academic Block A,access-switch,GigabitEthernet0/48,Fibre uplink,,SW-CORE,high
+10.255.0.12,,,SW-ACCESS-B,Academic Block B,access-switch,,,,,medium
+10.255.0.12,102,48,SW-ACCESS-B,Academic Block B,access-switch,GigabitEthernet0/48,Fibre uplink,,SW-CORE,high
+10.255.0.13,,,SW-ACCESS-C,Academic Block C,access-switch,,,,,medium
+10.255.0.13,103,48,SW-ACCESS-C,Academic Block C,access-switch,GigabitEthernet0/48,Fibre uplink,,SW-CORE,high

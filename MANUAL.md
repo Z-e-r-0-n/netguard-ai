@@ -1,11 +1,10 @@
-# NetGuard AI: Technical and Conceptual Manual
+# NetGuard AI Technical Manual
 
-This manual explains what was built, why each part exists, what data enters the
-system, how every detector makes a decision, and how to interpret the output. It is
-intended both for someone operating the project and for someone trying to understand
-or defend it in a project review.
+This manual describes the system architecture, input schema, feature pipeline,
+detection methods, command-line interface, outputs, operational workflow, and
+interpretation limits.
 
-## 1. The project in one paragraph
+## 1. System overview
 
 NetGuard AI is a comparative network-flow anomaly-detection experiment. It accepts
 NetFlow/IPFIX-style CSV records, summarizes them into five-minute behavior windows,
@@ -16,9 +15,9 @@ project then generates scored CSV files, comparative metrics, per-switch summari
 and an HTML report. A complete synthetic three-switch network is included so the
 experiment can be reproduced without access to a real campus network.
 
-The purpose is **not** to claim that AI replaces a network administrator. The purpose
-is to measure whether a trained model provides useful additional signal compared with
-traditional rules.
+The evaluation measures whether the trained model provides useful additional signal
+compared with traditional rules. All detections remain advisory and require contextual
+review by an operator.
 
 ## 2. Important terminology
 
@@ -59,7 +58,7 @@ is the Observation Domain ID.
 to the exporting device. An ifIndex identifies an interface in the switch's own
 interface table; it is not globally meaningful without the exporter identity.
 
-## 3. What has been implemented
+## 3. Implemented components
 
 The repository contains these functional parts:
 
@@ -137,7 +136,7 @@ is rejected.
 ### 5.2 Strongly recommended exporter fields
 
 These fields are optional in the program so a single-exporter CSV can still run, but
-they are necessary for honest multi-switch attribution.
+they are necessary for accurate multi-switch attribution.
 
 | Field | Meaning | Default if missing | Example |
 |---|---|---|---|
@@ -209,9 +208,9 @@ The result should be read as:
 
 It does **not** always mean that the source is physically connected to that exact port.
 The interface could be a trunk, routed uplink, port-channel member, virtual interface,
-or another observation point. Mapping an ifIndex to a physical port description would
-require the switch inventory or SNMP interface table, which is deliberately outside
-this synthetic project.
+or another observation point. The optional inventory CSV maps exporter/domain/ifIndex
+keys to authorized switch and interface context. That context improves attribution but
+does not prove that an endpoint is physically connected to the observed port.
 
 If two switches observe the same routed traffic, two records can exist. The system
 keeps the exporter-specific observations separate. It does not currently perform
@@ -261,7 +260,7 @@ can resemble bulk exfiltration, and software deployment can resemble a traffic b
 
 ### 9.1 Why this model was selected
 
-Campus networks usually do not have a large, reliable set of labelled attacks. Isolation
+Operational networks often lack a large, reliable set of labelled attacks. Isolation
 Forest is unsupervised, so it can learn a baseline of ordinary feature combinations
 without requiring attack labels.
 
@@ -362,7 +361,7 @@ Severity is assigned as follows:
 This is triage priority, not a claim about actual incident impact. The combined union
 increases sensitivity but inherits false positives from either detector.
 
-## 12. What the project identifies
+## 12. Supported detections
 
 The system can identify windows containing behaviors such as:
 
@@ -386,7 +385,7 @@ The synthetic experiment specifically evaluates:
 The words "scan," "exfiltration-like," and "flood-like" describe behaviors. In real
 traffic, administrator review would still be required.
 
-## 13. What the project does not identify or prove
+## 13. Non-goals and interpretation limits
 
 It does not automatically prove:
 
@@ -399,7 +398,7 @@ It does not automatically prove:
 - that an ifIndex is a physical access port;
 - the complete path taken through the network;
 - that two exporters' similar records represent separate traffic; or
-- that performance on synthetic data equals performance on a real college network.
+- that performance on synthetic data equals performance on a production network.
 
 It also does not block hosts, change firewall rules, reconfigure switches, scan devices,
 or retrain itself automatically.
@@ -449,8 +448,8 @@ Interpretation:
 - The model remains useful as a comparative research component and could be evaluated
   on subtler scenarios, but the results do not justify replacing traditional monitoring.
 
-This is a valid conclusion. The project requirement to train a model is satisfied
-without inventing a claim that the model performed better.
+The default experiment therefore favors the rule baseline; the model does not provide
+enough additional detection value to offset its higher false-positive count.
 
 ## 16. Output files
 
@@ -508,8 +507,9 @@ negatives, and false negatives for the model, rules, and combined detector.
 
 ### `report.html`
 
-A self-contained report showing metric cards, per-switch results, and prioritized alert
-windows. It does not require a web server or internet connection.
+A self-contained searchable dashboard showing detector agreement, traffic timeline,
+protocol mix, top sources, exporter alert rates, telemetry quality, per-switch results,
+and prioritized alert windows. It does not require a web server or internet connection.
 
 Generated data, model artifacts, and reports are intentionally ignored by Git because
 they can be recreated and real flow data should not be committed accidentally.
@@ -535,14 +535,17 @@ precision, false alerts per day, recall, and investigation time are usually more
 | File | Responsibility |
 |---|---|
 | `src/netguard_ai/schema.py` | Field aliases, validation, typing, defaults, pseudonymization |
+| `src/netguard_ai/capture.py` | Safe atomic nfdump capture-range export |
 | `src/netguard_ai/features.py` | Exporter-aware window aggregation and feature calculation |
+| `src/netguard_ai/inventory.py` | Exporter/interface inventory validation and enrichment |
 | `src/netguard_ai/rules.py` | Rule fitting, threshold ratios, reasons, rule decisions |
 | `src/netguard_ai/model.py` | Isolation Forest training, scoring, severity, save/load |
 | `src/netguard_ai/evaluation.py` | Comparative classification metrics |
 | `src/netguard_ai/demo.py` | Reproducible multi-switch traffic and incident generator |
 | `src/netguard_ai/report.py` | Standalone HTML report generation |
+| `src/netguard_ai/live.py` | Closed-file discovery, SQLite history, JSON endpoints, live dashboard |
 | `src/netguard_ai/cli.py` | Commands and orchestration of the complete workflow |
-| `tests/test_pipeline.py` | End-to-end, alias, and multi-exporter separation tests |
+| `tests/` | Pipeline, conversion, capture, inventory, and reporting tests |
 
 ## 19. Installation
 
@@ -629,7 +632,8 @@ netguard-ai report `
   --output outputs\report.html
 ```
 
-The metrics file is optional; without it, metric cards display missing values.
+The metrics file is optional. Without labelled metrics, the cards show candidate counts
+and rates rather than inventing precision or incident values.
 
 ### Run automated tests
 
@@ -637,7 +641,62 @@ The metrics file is optional; without it, metric cards display missing values.
 python -m pytest -q
 ```
 
-## 21. Pseudonymization
+### Convert nfdump records
+
+Use nfdump's newline-delimited JSON mode to retain the receive timestamp and exporter
+metadata that are not present in its default CSV output:
+
+```powershell
+nfdump -r nfcapd.202604090005 -o ndjson > flows.ndjson
+netguard-ai convert-nfdump `
+  --input flows.ndjson `
+  --output data\flows.csv `
+  --timezone Asia/Kolkata
+```
+
+When the flow start time is missing or set to the Unix epoch, the converter uses the
+collector receive time. If the source template omits interface or observation-domain
+fields, the output marks those values as unavailable instead of inferring them.
+
+For an end-to-end chronological run, provide separate nfdump exports for the baseline
+and observation periods:
+
+```powershell
+netguard-ai run-nfdump-pipeline `
+  --baseline baseline.ndjson `
+  --observation observation.ndjson `
+  --output-dir outputs\nfdump `
+  --timezone Asia/Kolkata
+```
+
+The command trains only on the baseline and scores only the later observation period.
+It produces `pipeline_summary.json` and `report.html` alongside the converted flows,
+model artifact, scored windows, and exporter summary. Unlabelled operational data does
+not support supervised accuracy, precision, recall, or F1 calculations.
+
+On a host with `nfdump` and direct access to closed NfSen captures, use:
+
+```powershell
+netguard-ai run-capture-pipeline `
+  --baseline-range /data/nfsen/profiles-data/live/default/2026/03/25/nfcapd.202603250700:nfcapd.202603250715 `
+  --observation-range /data/nfsen/profiles-data/live/default/2026/03/25/nfcapd.202603250720:nfcapd.202603250735 `
+  --output-dir outputs\collector `
+  --timezone Asia/Kolkata `
+  --inventory examples\switch_inventory.csv
+```
+
+The command invokes `nfdump` without a shell, retains both NDJSON exports, and runs the
+chronological pipeline. Never process `nfcapd.current.*`.
+
+## 21. Inventory enrichment
+
+`examples/switch_inventory.csv` demonstrates general exporter rows and more-specific
+domain/interface overrides. Supported report context includes site, device role,
+interface name and description, VLAN, neighbor, and criticality. Pass a protected
+environment-specific copy using `--inventory` on capture, nfdump, train, score, or report
+commands. Inventory context is not included in the 13 Isolation Forest features.
+
+## 22. Pseudonymization
 
 Real-data `train` and `score` commands accept `--anonymize-salt`:
 
@@ -654,15 +713,15 @@ Use the same salt for training and scoring. Do not commit or publish the salt. T
 pseudonymization rather than guaranteed anonymization; traffic patterns and auxiliary
 information can still reveal sensitive relationships.
 
-## 22. How to investigate an alert
+## 23. How to investigate an alert
 
 An operator or evaluator should follow this sequence:
 
 1. Read `window_start` to determine the time interval.
 2. Read `exporter_name`, `exporter_id`, and `observation_domain_id` to identify the
    observation point.
-3. Read `input_interface`; map its ifIndex through authorized switch inventory if
-   available.
+3. Read `input_interface` and the enriched site/interface/role fields. Verify the mapping
+   against current device or LibreNMS inventory when attribution matters.
 4. Read `src_ip` to identify the behavior source in the flow data.
 5. Compare `model_alert` and `rule_alert`.
 6. If rules alerted, read `rule_reasons` and compare the relevant feature with its
@@ -675,7 +734,7 @@ An operator or evaluator should follow this sequence:
 
 Do not jump directly from `model_alert=1` to "the host was attacked."
 
-## 23. Common failure messages
+## 24. Common failure messages
 
 ### Missing required NetFlow columns
 
@@ -703,7 +762,7 @@ The collector export did not preserve exporter identity or its column is not map
 Endpoint analysis still works, but switch attribution does not. Configure the collector
 to retain exporter address/source and observation-domain information.
 
-## 24. Design choices and their consequences
+## 25. Design choices and their consequences
 
 ### One global behavioral model
 
@@ -727,9 +786,8 @@ sources may be better detected with an additional destination-oriented aggregati
 
 An OR union avoids missing alerts found by only one detector.
 
-Consequence: it cannot have fewer false positives than both components. The verified
-demo shows this clearly: combined recall does not improve, while model false positives
-remain.
+Consequence: it cannot have fewer false positives than both components. In the verified
+demo, combined recall does not improve and the model false positives remain.
 
 ### Static fitted baseline
 
@@ -738,7 +796,7 @@ The model and rules remain fixed after training.
 Consequence: behavior drift can reduce accuracy, but an incident is not silently learned
 as normal. Retraining should be an explicit, reviewed operation.
 
-## 25. Limitations
+## 26. Limitations
 
 - The experiment is synthetic and contains only three deliberately clear incident types.
 - There are only three positive aggregated windows in the default evaluation.
@@ -749,12 +807,12 @@ as normal. Retraining should be an explicit, reviewed operation.
 - Rule thresholds and contamination are fitted globally rather than per device role.
 - Cross-exporter duplicate correlation is not implemented.
 - Destination-oriented and bidirectional session features are not implemented.
-- The static HTML report is a generated artifact, not a real-time SOC dashboard.
+- The interactive HTML dashboard is a generated offline artifact, not a live SOC service.
 - Model artifacts must come from trusted sources.
 
-These limitations are part of the result and should not be hidden during evaluation.
+These limitations constrain how the evaluation results can be generalized.
 
-## 26. Sensible future extensions
+## 27. Potential extensions
 
 If the project needs additional work, defensible extensions include:
 
@@ -762,7 +820,7 @@ If the project needs additional work, defensible extensions include:
 2. Compare per-switch, per-device-role, and global models.
 3. Add time-of-day and working-day context without leaking identifiers.
 4. Correlate exporter observations using flow keys and time tolerance.
-5. Map ifIndex to inventory descriptions from an authorized static mapping.
+5. Build a versioned topology graph from the implemented inventory mapping and LibreNMS.
 6. Add rolling drift monitoring and reviewed model versioning.
 7. Create subtler synthetic incidents that rules intentionally miss.
 8. Measure alerts per day and operator review time.
@@ -772,41 +830,25 @@ If the project needs additional work, defensible extensions include:
 Extensions should be evaluated against the same rule baseline. Complexity alone is not
 evidence of improvement.
 
-## 27. How to explain the project in a viva
+## 28. Technical rationale
 
-A concise explanation is:
+Isolation Forest tests whether rare combinations of network behavior add signal beyond
+individual thresholds. It is suitable for environments without a large labelled attack
+dataset. The adaptive rules provide an interpretable control trained on the same
+baseline.
 
-> I built a complete flow-metadata anomaly-detection experiment for a synthetic
-> three-switch campus network. Multiple switches export to one collector, so I preserve
-> exporter, observation-domain, ingress-interface, source, and time-window identity.
-> I aggregate flows into 13 behavior features and train an Isolation Forest on an
-> earlier normal period because reliable attack labels are scarce. I compare it with
-> robust traditional thresholds learned from the same baseline. Both approaches detect
-> the three synthetic incidents, but the rules produce fewer false positives, so my
-> result does not recommend replacing traditional monitoring. The value is the measured
-> comparison, explainable pipeline, multi-switch attribution, and honest limitation of
-> what anomaly scores mean.
+The synthetic incidents are strong volume, fanout, and port-diversity patterns that the
+rules represent directly. The model detects the same incidents but classifies more
+normal windows as anomalous. For the current dataset, that additional false-positive
+cost is not accompanied by improved recall.
 
-If asked why AI was used:
+The detector identifies unusual flow behavior rather than vulnerabilities or confirmed
+intrusions. Vulnerability assessment is a separate, authorized process, and anomaly
+alerts require contextual investigation.
 
-> Isolation Forest tests whether rare combinations of network behavior can add signal
-> beyond individual thresholds. It was selected because training does not require a
-> large labelled attack dataset.
+## 29. Summary
 
-If asked whether the model finds vulnerabilities:
-
-> No. It finds unusual flow behavior. Vulnerability assessment is a separate authorized
-> process, and an anomaly always requires contextual investigation.
-
-If asked why traditional rules won:
-
-> The synthetic incidents are strong volume, fanout, and port-diversity patterns, which
-> the rules directly represent. The model detected them but also treated more normal
-> windows as unusual. That is an important negative result about operational cost.
-
-## 28. Final understanding
-
-NetGuard AI is best understood as four things working together:
+NetGuard AI consists of four functional layers:
 
 1. **Data engineering:** turn exporter-specific flow rows into consistent behavior
    windows.
@@ -816,6 +858,6 @@ NetGuard AI is best understood as four things working together:
 4. **An interpretation layer:** preserve switch context, explain alert causes where
    possible, measure false positives, and avoid claiming more than the evidence proves.
 
-The central lesson is not simply "AI detected attacks." The central lesson is that a
-trained detector must justify its alert burden against simpler methods, especially in a
-small network where traditional monitoring already works well.
+The trained detector is evaluated against a simpler baseline using both detection
+performance and alert-review burden. This comparison prevents model complexity from
+being treated as evidence of operational value.

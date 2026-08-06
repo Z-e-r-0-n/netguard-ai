@@ -30,6 +30,9 @@ def train_detector(
     training = features
     if "label" in training.columns and (training["label"] == 0).sum() >= 20:
         training = training[training["label"] == 0]
+    # Isolation Forest subsamples by row position. Sort only on model inputs so
+    # identifier pseudonymization or upstream group ordering cannot change the fit.
+    training = training.sort_values(FEATURE_COLUMNS, kind="mergesort").reset_index(drop=True)
 
     pipeline = Pipeline(
         [
@@ -94,4 +97,3 @@ def save_artifact(artifact: dict[str, Any], path: str | Path) -> None:
 
 def load_artifact(path: str | Path) -> dict[str, Any]:
     return joblib.load(path)
-

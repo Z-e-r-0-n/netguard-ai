@@ -1,7 +1,7 @@
 # Synthetic multi-switch experiment
 
-The reproducible demo is intentionally self-contained. It requires no college traffic
-and uses only private or documentation-reserved IP address ranges.
+The reproducible demo is self-contained, uses no production traffic, and relies only
+on private or documentation-reserved IP address ranges.
 
 ## Topology
 

@@ -5,7 +5,7 @@
 Obtain written scope from the system administrator or designated authority. Record the
 approved exporters, fields, storage location, access list, retention period, and whether
 addresses must be pseudonymized. Do not capture payloads for this experiment. Never put
-raw campus telemetry or the anonymization salt in the repository.
+raw network telemetry or the anonymization salt in the repository.
 
 ## 2. Collection periods
 
@@ -50,11 +50,11 @@ same incident across training and test data.
 
 ## 6. Acceptance criteria
 
-Agree on these before examining results. A reasonable student-project criterion is:
+Define acceptance criteria before examining results. Recommended criteria are:
 
 - the complete pipeline runs reproducibly;
 - controlled scenarios are detected with documented misses;
-- comparative metrics and operator burden are reported honestly; and
+- comparative metrics and operator burden are reported with their limitations; and
 - production adoption is recommended only if the learned detector contributes useful
   unique alerts without an unacceptable review burden.
 
@@ -63,4 +63,3 @@ Agree on these before examining results. A reasonable student-project criterion 
 Discuss incomplete labels, synthetic/real distribution differences, limited duration,
 seasonality, DHCP/NAT attribution, exporter loss or sampling, hyperparameter selection,
 reviewer subjectivity, and the risk of training-data contamination.
-
