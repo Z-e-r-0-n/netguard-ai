@@ -203,7 +203,8 @@ The `live-cycle` command then discovers only unprocessed closed files, scores th
 retains alert history in SQLite, and publishes an Apache-ready dashboard plus JSON APIs.
 It is designed to run from the included systemd timer rather than a resident web
 application. See [Live operations](docs/LIVE_OPERATIONS.md) for deployment and recovery
-details.
+details. For the guarded collector upgrade, backup, verification, browser check, and
+acceptance record, follow [the NetPC integration gate](docs/NETPC_INTEGRATION.md).
 
 When exporter clocks are not yet synchronized, live operation defaults to collector
 receive time. This keeps fresh records in the correct five-minute window without

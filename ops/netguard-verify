@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Run as root: sudo /opt/netguard-ai/ops/netguard-verify" >&2
+    exit 1
+fi
+
+python_bin=/opt/netguard-ai/.venv/bin/python
+public_root=/var/www/html/netguard
+database=/var/lib/netguard-ai/netguard.sqlite3
+
+echo "Service state"
+systemctl is-active nfsen.service
+systemctl is-active apache2.service
+systemctl is-active netguard-live.timer
+systemctl is-active netguard-review.service
+systemctl show netguard-live.service -p Result -p ExecMainStatus --no-pager
+
+echo "HTTP resources"
+curl -fsS http://127.0.0.1/netguard/review-api/health
+for resource in status alerts incidents; do
+    curl -fsS "http://127.0.0.1/netguard/api/$resource.json" \
+        | "$python_bin" -m json.tool >/dev/null
+    echo "api/$resource.json: valid"
+done
+
+echo "SQLite integrity"
+runuser -u netflow -- "$python_bin" -c \
+    'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); result=c.execute("PRAGMA integrity_check").fetchone()[0]; c.close(); print(result); raise SystemExit(result != "ok")' \
+    "$database"
+
+echo "Published files"
+test -s "$public_root/index.html"
+find "$public_root" -maxdepth 2 -type f -printf '%M %u:%g %s %p\n' | sort
+
+echo "Timer schedule"
+systemctl list-timers netguard-live.timer --no-pager
+
+echo "Recent logs"
+journalctl -u netguard-live.service -u netguard-review.service -n 20 --no-pager
+
+echo "Verification complete"

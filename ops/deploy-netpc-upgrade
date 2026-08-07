@@ -1,0 +1,105 @@
+#!/bin/sh
+set -eu
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Run as root: sudo ops/deploy-netpc-upgrade" >&2
+    exit 1
+fi
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+source_root=$(CDPATH= cd -- "$script_dir/.." && pwd)
+install_root=/opt/netguard-ai
+backup_program=/usr/local/sbin/netguard-backup
+timer_was_active=false
+review_was_active=false
+
+cleanup() {
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "Deployment failed; the pre-deployment backup is unchanged." >&2
+        if [ "$timer_was_active" = true ]; then
+            systemctl start netguard-live.timer >/dev/null 2>&1 || true
+        fi
+        if [ "$review_was_active" = true ]; then
+            systemctl start netguard-review.service >/dev/null 2>&1 || true
+        fi
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+
+for required in \
+    pyproject.toml src/netguard_ai/live.py src/netguard_ai/review_api.py \
+    ops/netguard-live.service ops/netguard-live.timer ops/netguard-review.service \
+    ops/netguard-apache.conf ops/netguard-backup; do
+    if [ ! -e "$source_root/$required" ]; then
+        echo "Release input is incomplete: $source_root/$required" >&2
+        exit 1
+    fi
+done
+
+if [ "$source_root" = "$install_root" ]; then
+    echo "Run this release script from the staging checkout, not /opt/netguard-ai." >&2
+    exit 1
+fi
+
+if [ ! -x "$install_root/.venv/bin/pip" ]; then
+    echo "Existing NetGuard virtual environment is missing: $install_root/.venv" >&2
+    exit 1
+fi
+if [ ! -f /etc/netguard-ai/netguard.env ] || [ ! -f /etc/netguard-ai/inventory.csv ]; then
+    echo "Protected NetGuard configuration is missing under /etc/netguard-ai." >&2
+    exit 1
+fi
+if [ ! -f /var/lib/netguard-ai/netguard_model.joblib ]; then
+    echo "Production model is missing; refusing to deploy an unbootstrapped service." >&2
+    exit 1
+fi
+
+install -o root -g root -m 0750 "$source_root/ops/netguard-backup" "$backup_program"
+if systemctl is-active --quiet netguard-live.timer; then
+    timer_was_active=true
+fi
+echo "Creating a consistent pre-deployment backup..."
+"$backup_program"
+
+systemctl stop netguard-live.timer
+systemctl stop netguard-live.service >/dev/null 2>&1 || true
+if systemctl is-active --quiet netguard-review.service; then
+    review_was_active=true
+fi
+systemctl stop netguard-review.service >/dev/null 2>&1 || true
+
+install -d -o root -g root -m 0755 "$install_root"
+for item in pyproject.toml requirements.txt README.md MANUAL.md src ops docs examples; do
+    if [ -e "$source_root/$item" ]; then
+        cp -a "$source_root/$item" "$install_root/"
+    fi
+done
+chown -R root:root "$install_root"
+
+"$install_root/.venv/bin/pip" install --upgrade "$install_root"
+
+install -o root -g root -m 0644 \
+    "$install_root/ops/netguard-live.service" /etc/systemd/system/netguard-live.service
+install -o root -g root -m 0644 \
+    "$install_root/ops/netguard-live.timer" /etc/systemd/system/netguard-live.timer
+install -o root -g root -m 0644 \
+    "$install_root/ops/netguard-review.service" /etc/systemd/system/netguard-review.service
+install -o root -g root -m 0644 \
+    "$install_root/ops/netguard-apache.conf" /etc/apache2/conf-available/netguard.conf
+
+a2enmod proxy proxy_http >/dev/null
+a2enconf netguard >/dev/null
+apache2ctl configtest
+systemctl daemon-reload
+systemctl reload apache2
+
+systemctl enable --now netguard-review.service
+systemctl start netguard-live.service
+systemctl enable --now netguard-live.timer
+
+"$install_root/ops/netguard-verify"
+
+trap - EXIT
+echo "NetGuard upgrade completed successfully; timer and review API are active."

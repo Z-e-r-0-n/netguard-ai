@@ -75,6 +75,7 @@ def test_live_store_is_idempotent_and_publishes_dashboard(tmp_path: Path):
     assert "Operations Console" in dashboard
     assert "Export visible CSV" in dashboard
     assert "review-api/review" in dashboard
+    assert "review-api/reviews" in dashboard
     assert "top_destination_ports" in dashboard
     assert stat.S_IMODE((public / "api/status.json").stat().st_mode) == 0o640
     assert stat.S_IMODE((public / "api/alerts.json").stat().st_mode) == 0o640

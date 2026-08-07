@@ -96,6 +96,17 @@ Edit `/etc/netguard-ai/netguard.env` before starting the service. Set the captur
 directory to the selected NfSen source and set the timezone used for timezone-less
 collector timestamps.
 
+For an existing collector, prefer the snapshot-first release script from a clean staging
+checkout:
+
+```bash
+sudo ./ops/deploy-netpc-upgrade
+```
+
+It creates a consistent backup, validates Apache before reload, starts one live cycle,
+and runs `ops/netguard-verify`. Follow the full acceptance and rollback procedure in
+[`NETPC_INTEGRATION.md`](NETPC_INTEGRATION.md).
+
 Operational checks:
 
 ```bash
