@@ -11,11 +11,15 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 work=$(mktemp -d /tmp/netguard-backup.XXXXXX)
 archive="$backup_root/netguard-ai-$stamp.tar.gz"
 timer_was_active=false
+review_was_active=false
 
 cleanup() {
     rm -rf "$work"
     if [ "$timer_was_active" = true ]; then
         systemctl start netguard-live.timer >/dev/null 2>&1 || true
+    fi
+    if [ "$review_was_active" = true ]; then
+        systemctl start netguard-review.service >/dev/null 2>&1 || true
     fi
 }
 trap cleanup EXIT INT TERM
@@ -26,6 +30,10 @@ if systemctl is-active --quiet netguard-live.timer; then
     systemctl stop netguard-live.timer
 fi
 systemctl stop netguard-live.service >/dev/null 2>&1 || true
+if systemctl is-active --quiet netguard-review.service; then
+    review_was_active=true
+fi
+systemctl stop netguard-review.service >/dev/null 2>&1 || true
 
 install -d -m 0700 \
     "$work/application" "$work/config" "$work/state" "$work/manifest"
@@ -47,6 +55,7 @@ copy_config() {
 copy_config /etc/netguard-ai netguard-ai
 copy_config /etc/systemd/system/netguard-live.service netguard-live.service
 copy_config /etc/systemd/system/netguard-live.timer netguard-live.timer
+copy_config /etc/systemd/system/netguard-review.service netguard-review.service
 copy_config /etc/systemd/system/nfsen.service nfsen.service
 copy_config /etc/apache2/conf-available/netguard.conf netguard-apache.conf
 copy_config /data/nfsen/etc/nfsen.conf nfsen.conf
@@ -75,7 +84,8 @@ fi
 /opt/netguard-ai/.venv/bin/pip freeze > "$work/manifest/python-packages.txt"
 uname -a > "$work/manifest/uname.txt"
 date --iso-8601=seconds > "$work/manifest/created-at.txt"
-systemctl status nfsen netguard-live.timer --no-pager > "$work/manifest/services.txt" 2>&1 || true
+systemctl status nfsen netguard-live.timer netguard-review.service --no-pager \
+    > "$work/manifest/services.txt" 2>&1 || true
 systemctl list-timers netguard-live.timer --no-pager > "$work/manifest/timer.txt" 2>&1 || true
 df -h / /data > "$work/manifest/filesystems.txt"
 cat > "$work/manifest/SCOPE.txt" <<'EOF'

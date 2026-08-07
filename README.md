@@ -17,6 +17,7 @@ or perform automated response actions.
 - a searchable self-contained report plus a five-minute operational dashboard;
 - persistent, idempotent SQLite alert history and static JSON status/alert endpoints;
 - correlation of recurring candidate windows into a smaller promoted investigation queue;
+- destination/port evidence drill-down plus durable analyst ownership, notes, and dispositions;
 - optional deterministic IP pseudonymization;
 - independent attribution and summaries for multiple switch exporters;
 - optional inventory enrichment with site, device role, interface, VLAN, neighbor,

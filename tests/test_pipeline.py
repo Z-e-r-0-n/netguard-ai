@@ -48,6 +48,22 @@ def test_same_source_from_two_exporters_is_not_merged():
     assert set(windows["exporter_id"]) == {flows.iloc[0]["exporter_id"], "10.255.0.99"}
 
 
+def test_aggregation_retains_bounded_destination_investigation_context():
+    flows = normalize_flows(generate_demo(seed=17, minutes=3))
+    windows = aggregate_flows(flows)
+    row = windows.iloc[0]
+
+    assert len(row["top_destinations"]) <= 10
+    assert len(row["top_destination_ports"]) <= 10
+    assert {"ip", "scope", "bytes", "packets", "flows"}.issubset(
+        row["top_destinations"][0]
+    )
+    assert {"protocol", "port", "service", "bytes", "flows"}.issubset(
+        row["top_destination_ports"][0]
+    )
+    assert 0 <= row["external_flow_ratio"] <= 1
+
+
 def test_training_is_invariant_to_feature_row_order():
     flows = normalize_flows(generate_demo(seed=11, minutes=60))
     features = aggregate_flows(flows)
