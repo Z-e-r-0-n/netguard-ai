@@ -71,6 +71,44 @@ def discover_closed_captures(directories: Iterable[str | Path]) -> list[Path]:
     return sorted(captures, key=lambda path: (path.stat().st_mtime_ns, str(path)))
 
 
+def capture_continuity(
+    captures: Iterable[Path], *, lookback_hours: float = 24, expected_interval_seconds: int = 300
+) -> dict[str, Any]:
+    """Summarize missing collector intervals using timestamps embedded in NfSen filenames."""
+    timestamps = []
+    for capture in captures:
+        try:
+            value = capture.name.removeprefix(CAPTURE_PREFIX)
+            timestamps.append(datetime.strptime(value, "%Y%m%d%H%M").replace(tzinfo=timezone.utc))
+        except ValueError:
+            continue
+    timestamps = sorted(set(timestamps))
+    if not timestamps:
+        return {
+            "continuity_state": "insufficient",
+            "gap_count": 0,
+            "largest_gap_seconds": 0,
+            "last_gap_start": None,
+            "last_gap_end": None,
+        }
+    cutoff = timestamps[-1] - timedelta(hours=lookback_hours)
+    recent = [timestamp for timestamp in timestamps if timestamp >= cutoff]
+    gaps = [
+        (left, right, int((right - left).total_seconds()) - expected_interval_seconds)
+        for left, right in zip(recent, recent[1:])
+        if (right - left).total_seconds() > expected_interval_seconds * 1.5
+    ]
+    largest = max((gap[2] for gap in gaps), default=0)
+    latest_gap = gaps[-1] if gaps else None
+    return {
+        "continuity_state": "gapped" if gaps else "continuous" if len(recent) >= 2 else "insufficient",
+        "gap_count": len(gaps),
+        "largest_gap_seconds": largest,
+        "last_gap_start": latest_gap[0].isoformat() if latest_gap else None,
+        "last_gap_end": latest_gap[1].isoformat() if latest_gap else None,
+    }
+
+
 def _json_value(value: Any) -> Any:
     if isinstance(value, (dict, list, tuple)):
         return value
@@ -385,6 +423,18 @@ class LiveStore:
             "last_run": dict(run) if run else None,
             "last_data_run": dict(data_run) if data_run else None,
             "sources": source_health,
+            "collection": {
+                "state": (
+                    "stale" if any(item["state"] == "stale" for item in source_health)
+                    else "degraded" if any(item["state"] == "degraded" for item in source_health)
+                    else "healthy"
+                ),
+                "gap_count": sum(int(item.get("gap_count") or 0) for item in source_health),
+                "largest_gap_seconds": max(
+                    (int(item.get("largest_gap_seconds") or 0) for item in source_health),
+                    default=0,
+                ),
+            },
             "severity": {row["severity"]: row["count"] for row in severity_rows},
             "timeline": [dict(row) for row in reversed(timeline_rows)],
             "protocol": protocol,
@@ -404,13 +454,18 @@ def source_health(directories: Iterable[str | Path]) -> list[dict[str, Any]]:
         captures = discover_closed_captures([directory])
         latest = captures[-1] if captures else None
         age = round(now - latest.stat().st_mtime) if latest else None
+        continuity = capture_continuity(captures)
+        state = "healthy" if age is not None and age <= 900 else "stale"
+        if state == "healthy" and continuity["continuity_state"] == "gapped":
+            state = "degraded"
         result.append(
             {
                 "name": directory.name,
                 "path": str(directory),
-                "state": "healthy" if age is not None and age <= 900 else "stale",
+                "state": state,
                 "latest_file": latest.name if latest else None,
                 "age_seconds": age,
+                **continuity,
             }
         )
     return result
@@ -654,7 +709,7 @@ function showDetail(a){
 }
 async function saveReview(event){event.preventDefault();const state=document.querySelector('#saveState'),form=new FormData(event.currentTarget),payload={incident_id:activeIncident.incident_id,status:form.get('status'),analyst:form.get('analyst'),owner:form.get('owner'),classification_reason:form.get('reason'),note:form.get('note')};state.textContent='Saving…';try{const response=await fetch('review-api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!response.ok)throw Error(await response.text());activeIncident.review=await response.json();state.textContent='Saved';renderAlerts()}catch(error){state.textContent='Save failed: '+error.message}}
 function exportVisibleCsv(){const fields=['last_seen','status','priority','behavior','source_ip','interface','periods','detector','max_threshold_ratio','owner','analyst','classification_reason','note'],quote=v=>'"'+String(v??'').replaceAll('"','""')+'"',rows=visibleIncidents.map(a=>[a.last_seen,reviewStatus(a),priorityName(a),behaviorName(a),a.src_ip,a.interface_name||a.input_interface,a.window_count,detectorName(a),Number(a.rule_score||0).toFixed(2),a.review?.owner,a.review?.analyst,a.review?.classification_reason,a.review?.note]);const blob=new Blob([[fields,...rows].map(row=>row.map(quote).join(',')).join('\n')],{type:'text/csv'}),link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='netguard-investigations.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)}
-function render(s,a,i){const t=s.totals,operational=s.last_run?.status==='ok'&&s.sources.every(x=>x.state==='healthy'),review=s.review||{};document.querySelector('#cards').innerHTML=[['Flow records',compact(t.flows),'retained scored metadata'],['Reported traffic',bytes(t.bytes),'exporter counters'],['Open investigations',compact(s.incidents.open??s.incidents.actionable),'after operator dispositions'],['Reviewed',compact(review.reviewed||0),(review.review_rate||0).toFixed(1)+'% of actionable queue'],['Raw candidate periods',compact(t.alerts),Number(t.alert_rate).toFixed(1)+'% of source periods'],['Observation points',compact(t.interfaces),'switch ingress interfaces']].map(x=>`<div class="card"><span>${x[0]}</span><strong>${x[1]}</strong><small>${x[2]}</small></div>`).join('');document.querySelector('#state').innerHTML=`<span class="${operational?'good':'bad'}">● ${operational?'Telemetry operational':'Telemetry attention required'}</span>`;document.querySelector('#updated').textContent='Dashboard '+when(s.generated_at);refreshSeconds=s.refresh_seconds||300;nextRefresh=Date.now()+refreshSeconds*1000;document.querySelector('#sources').innerHTML=s.sources.map(x=>`<div class="source ${x.state}"><i class="dot"></i><div><strong>${esc(x.name)}</strong><div class="muted">${esc(x.latest_file)}</div></div><span>${x.age_seconds==null?'no data':Math.round(x.age_seconds/60)+'m ago'}</span></div>`).join('')||'<div class="empty">No sources configured</div>';document.querySelector('#lastData').textContent=s.last_data_run?'Last data cycle: '+when(s.last_data_run.finished_at)+' · '+s.last_data_run.message:'No completed data cycle';renderTimeline(s.timeline);donut(document.querySelector('#protocol'),s.protocol,['#578bff','#35d4c3','#ffb64b','#68798b'],'flow records');donut(document.querySelector('#detector'),{'both detectors':s.detector.both,'Isolation Forest only':s.detector.model_only,'threshold only':s.detector.rule_only},['#ffb64b','#9a7cff','#578bff'],'candidate periods');donut(document.querySelector('#severityChart'),{'review first':s.severity.high||0,'review':s.severity.medium||0,'context':s.severity.low||0},['#ffb64b','#578bff','#68798b'],'candidate periods');bars(document.querySelector('#interfaces'),s.interfaces,x=>x.interface,x=>Number(x.bytes),x=>bytes(x.bytes));document.querySelector('#talkers').innerHTML=s.top_talkers.map(x=>`<tr><td>${esc(x.source_ip)}</td><td>${bytes(x.bytes)}</td><td>${compact(x.flows)}</td><td>${x.alerts}</td></tr>`).join('')||'<tr><td colspan="4" class="empty">Waiting for data</td></tr>';alertData=a;incidentData=i;renderAlerts()}
+function render(s,a,i){const t=s.totals,collection=s.collection||{},operational=s.last_run?.status==='ok'&&collection.state==='healthy',review=s.review||{},stateText=collection.state==='degraded'?`Telemetry recovered · ${collection.gap_count} recent collection gap${collection.gap_count===1?'':'s'}`:collection.state==='stale'?'Telemetry stale · collector attention required':operational?'Telemetry operational':'Telemetry attention required';document.querySelector('#cards').innerHTML=[['Flow records',compact(t.flows),'retained scored metadata'],['Reported traffic',bytes(t.bytes),'exporter counters'],['Open investigations',compact(s.incidents.open??s.incidents.actionable),'after operator dispositions'],['Reviewed',compact(review.reviewed||0),(review.review_rate||0).toFixed(1)+'% of actionable queue'],['Raw candidate periods',compact(t.alerts),Number(t.alert_rate).toFixed(1)+'% of source periods'],['Observation points',compact(t.interfaces),'switch ingress interfaces']].map(x=>`<div class="card"><span>${x[0]}</span><strong>${x[1]}</strong><small>${x[2]}</small></div>`).join('');document.querySelector('#state').innerHTML=`<span class="${operational?'good':'bad'}">● ${esc(stateText)}</span>`;document.querySelector('#updated').textContent='Dashboard '+when(s.generated_at);refreshSeconds=s.refresh_seconds||300;nextRefresh=Date.now()+refreshSeconds*1000;document.querySelector('#sources').innerHTML=s.sources.map(x=>`<div class="source ${x.state}"><i class="dot"></i><div><strong>${esc(x.name)}</strong><div class="muted">${esc(x.latest_file)}</div></div><span>${x.gap_count?x.gap_count+' gap'+(x.gap_count===1?'':'s')+' · max '+Math.round(x.largest_gap_seconds/60)+'m':x.age_seconds==null?'no data':Math.round(x.age_seconds/60)+'m ago'}</span></div>`).join('')||'<div class="empty">No sources configured</div>';document.querySelector('#lastData').textContent=s.last_data_run?'Last data cycle: '+when(s.last_data_run.finished_at)+' · '+s.last_data_run.message:'No completed data cycle';renderTimeline(s.timeline);donut(document.querySelector('#protocol'),s.protocol,['#578bff','#35d4c3','#ffb64b','#68798b'],'flow records');donut(document.querySelector('#detector'),{'both detectors':s.detector.both,'Isolation Forest only':s.detector.model_only,'threshold only':s.detector.rule_only},['#ffb64b','#9a7cff','#578bff'],'candidate periods');donut(document.querySelector('#severityChart'),{'review first':s.severity.high||0,'review':s.severity.medium||0,'context':s.severity.low||0},['#ffb64b','#578bff','#68798b'],'candidate periods');bars(document.querySelector('#interfaces'),s.interfaces,x=>x.interface,x=>Number(x.bytes),x=>bytes(x.bytes));document.querySelector('#talkers').innerHTML=s.top_talkers.map(x=>`<tr><td>${esc(x.source_ip)}</td><td>${bytes(x.bytes)}</td><td>${compact(x.flows)}</td><td>${x.alerts}</td></tr>`).join('')||'<tr><td colspan="4" class="empty">Waiting for data</td></tr>';alertData=a;incidentData=i;renderAlerts()}
 async function refresh(){try{const stamp=Date.now(),responses=await Promise.all([fetch('api/status.json?'+stamp),fetch('api/alerts.json?'+stamp),fetch('api/incidents.json?'+stamp),fetch('review-api/reviews?'+stamp)]);if(responses.some(r=>!r.ok))throw Error('API unavailable');const s=await responses[0].json(),a=await responses[1].json(),incidents=await responses[2].json(),reviews=await responses[3].json(),byId=Object.fromEntries(reviews.map(r=>[r.incident_id,r]));incidents.forEach(item=>{if(byId[item.incident_id])item.review=byId[item.incident_id]});const actionable=incidents.filter(item=>item.actionable),reviewed=actionable.filter(item=>reviewStatus(item)!=='new').length;s.incidents.open=actionable.filter(item=>!['expected','false_positive','resolved'].includes(reviewStatus(item))).length;s.review=s.review||{};s.review.reviewed=reviewed;s.review.review_rate=actionable.length?100*reviewed/actionable.length:0;render(s,a,incidents)}catch(e){document.querySelector('#state').innerHTML='<span class="bad">● Dashboard data unavailable</span>'}}
 document.querySelector('#search').addEventListener('input',renderAlerts);document.querySelector('#reviewFilter').addEventListener('change',renderAlerts);document.querySelector('#severity').addEventListener('change',renderAlerts);document.querySelector('#detectorFilter').addEventListener('change',renderAlerts);document.querySelector('#exportCsv').addEventListener('click',exportVisibleCsv);document.querySelector('#detailModal').addEventListener('click',e=>{if(e.target===e.currentTarget)e.currentTarget.close()});setInterval(()=>{const left=Math.max(0,Math.ceil((nextRefresh-Date.now())/1000));document.querySelector('#countdown').textContent=`Refresh in ${Math.floor(left/60)}:${String(left%60).padStart(2,'0')}`;if(left===0){nextRefresh=Date.now()+refreshSeconds*1000;refresh()}},1000);refresh();
 </script></body></html>"""

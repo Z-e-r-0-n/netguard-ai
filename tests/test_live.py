@@ -9,9 +9,11 @@ from netguard_ai.features import FEATURE_COLUMNS
 from netguard_ai.lifecycle import build_candidate, promote_candidate
 from netguard_ai.live import (
     LiveStore,
+    capture_continuity,
     correlate_incidents,
     discover_closed_captures,
     publish_dashboard,
+    source_health,
 )
 from netguard_ai.model import save_artifact, score_features, train_detector
 from netguard_ai.review_api import serve_review_api
@@ -27,6 +29,31 @@ def test_discover_closed_captures_ignores_current_and_metadata(tmp_path: Path):
     captures = discover_closed_captures([tmp_path])
 
     assert [path.name for path in captures] == ["nfcapd.202608062100"]
+
+
+def test_source_health_reports_recent_collection_gap(tmp_path: Path):
+    for name in ("nfcapd.202608081200", "nfcapd.202608081205", "nfcapd.202608081220"):
+        (tmp_path / name).write_bytes(b"capture")
+
+    continuity = capture_continuity(discover_closed_captures([tmp_path]))
+    health = source_health([tmp_path])[0]
+
+    assert continuity["continuity_state"] == "gapped"
+    assert continuity["gap_count"] == 1
+    assert continuity["largest_gap_seconds"] == 600
+    assert health["state"] == "degraded"
+    assert health["last_gap_start"].endswith("12:05:00+00:00")
+    assert health["last_gap_end"].endswith("12:20:00+00:00")
+
+    store = LiveStore(tmp_path / "state.sqlite3")
+    public = tmp_path / "public"
+    publish_dashboard(store, public, [tmp_path])
+    status = json.loads((public / "api/status.json").read_text())
+    dashboard = (public / "index.html").read_text()
+    assert status["collection"]["state"] == "degraded"
+    assert status["collection"]["gap_count"] == 1
+    assert "Telemetry recovered" in dashboard
+    store.close()
 
 
 def test_live_store_is_idempotent_and_publishes_dashboard(tmp_path: Path):
