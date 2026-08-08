@@ -15,6 +15,9 @@ import pandas as pd
 
 
 CAPTURE_PREFIX = "nfcapd."
+MODEL_MIN_TRAINING_DAYS = 7.0
+MODEL_HOLDOUT_HOURS = 24.0
+MODEL_EXPECTED_INTERVAL_SECONDS = 300
 REVIEW_STATUSES = {"new", "investigating", "expected", "suspicious", "false_positive", "resolved"}
 RULE_PRESENTATION = {
     "high_flow_volume": {
@@ -312,6 +315,87 @@ class LiveStore:
             ),
         }
 
+    def model_readiness(self) -> dict[str, Any]:
+        """Report whether retained history can support the guarded challenger workflow."""
+        rows = self.connection.execute(
+            "SELECT window_start, combined_alert FROM windows ORDER BY window_start"
+        ).fetchall()
+        if not rows:
+            return {
+                "ready": False,
+                "state": "collecting",
+                "continuous_hours": 0.0,
+                "required_continuous_hours": 192.0,
+                "clean_training_days": 0.0,
+                "required_training_days": MODEL_MIN_TRAINING_DAYS,
+                "holdout_hours": 0.0,
+                "required_holdout_hours": MODEL_HOLDOUT_HOURS,
+                "holdout_distinct_periods": 0,
+                "required_holdout_periods": 144,
+                "blockers": ["No scored telemetry windows are retained yet."],
+            }
+
+        timestamps = [datetime.fromisoformat(row["window_start"]) for row in rows]
+        distinct = sorted(set(timestamps))
+        latest = distinct[-1]
+        continuous_start = distinct[0]
+        for left, right in zip(distinct, distinct[1:]):
+            if (right - left).total_seconds() > MODEL_EXPECTED_INTERVAL_SECONDS * 1.5:
+                continuous_start = right
+        continuous_hours = (latest - continuous_start).total_seconds() / 3600
+
+        cutoff = latest - timedelta(hours=MODEL_HOLDOUT_HOURS)
+        historical_clean = [
+            timestamp for timestamp, row in zip(timestamps, rows)
+            if timestamp < cutoff and not int(row["combined_alert"])
+        ]
+        clean_training_days = (
+            (max(historical_clean) - min(historical_clean)).total_seconds() / 86400
+            if historical_clean else 0.0
+        )
+        holdout = [timestamp for timestamp in timestamps if timestamp >= cutoff]
+        holdout_distinct = sorted(set(holdout))
+        holdout_hours = (
+            (holdout_distinct[-1] - holdout_distinct[0]).total_seconds() / 3600
+            if len(holdout_distinct) >= 2 else 0.0
+        )
+        required_continuous_hours = 24 * (MODEL_MIN_TRAINING_DAYS + 1)
+        required_holdout_periods = int(MODEL_HOLDOUT_HOURS * 12 * 0.5)
+        blockers = []
+        if continuous_hours < required_continuous_hours:
+            blockers.append(
+                f"Continuous telemetry: {continuous_hours:.1f} of "
+                f"{required_continuous_hours:.0f} required hours."
+            )
+        if clean_training_days < MODEL_MIN_TRAINING_DAYS:
+            blockers.append(
+                f"Clean pre-holdout history: {clean_training_days:.2f} of "
+                f"{MODEL_MIN_TRAINING_DAYS:.0f} required days."
+            )
+        if holdout_hours < MODEL_HOLDOUT_HOURS * 0.8:
+            blockers.append(
+                f"Holdout time coverage: {holdout_hours:.1f} of at least "
+                f"{MODEL_HOLDOUT_HOURS * 0.8:.1f} required hours."
+            )
+        if len(holdout_distinct) < required_holdout_periods:
+            blockers.append(
+                f"Holdout periods: {len(holdout_distinct)} of "
+                f"{required_holdout_periods} required."
+            )
+        return {
+            "ready": not blockers,
+            "state": "ready" if not blockers else "collecting",
+            "continuous_hours": continuous_hours,
+            "required_continuous_hours": required_continuous_hours,
+            "clean_training_days": clean_training_days,
+            "required_training_days": MODEL_MIN_TRAINING_DAYS,
+            "holdout_hours": holdout_hours,
+            "required_holdout_hours": MODEL_HOLDOUT_HOURS,
+            "holdout_distinct_periods": len(holdout_distinct),
+            "required_holdout_periods": required_holdout_periods,
+            "blockers": blockers,
+        }
+
     def prune(self, history_days: int = 30) -> dict[str, int]:
         """Bound scored history and discard markers only for captures no longer present."""
         if history_days < 1:
@@ -464,6 +548,7 @@ class LiveStore:
                 ),
                 "data_continuity": scored_continuity,
             },
+            "model_readiness": self.model_readiness(),
             "severity": {row["severity"]: row["count"] for row in severity_rows},
             "timeline": [dict(row) for row in reversed(timeline_rows)],
             "protocol": protocol,
@@ -711,7 +796,7 @@ LIVE_DASHBOARD = """<!doctype html>
 </style></head><body>
 <header><div><div class="eyebrow">Live network behavior analytics</div><h1>NetGuard AI</h1><div class="muted">Explainable detection · persistent history · five-minute telemetry</div></div><div class="status"><strong id="state">Loading telemetry…</strong><div class="muted" id="updated"></div><div class="muted" id="countdown"></div></div></header>
 <main><section class="cards" id="cards"></section>
-<div class="grid-main"><section class="panel"><div class="panel-head"><div><h2>Traffic and candidate timeline</h2><div class="hint">Reported bytes per five-minute window; amber markers show candidate windows.</div></div><strong id="timelineRange"></strong></div><svg id="timeline" viewBox="0 0 900 235"></svg></section><section class="panel"><div class="panel-head"><div><h2>Telemetry sources</h2><div class="hint">Freshness of closed collector files.</div></div></div><div id="sources"></div><div class="footer-note" id="lastData"></div></section></div>
+<div class="grid-main"><section class="panel"><div class="panel-head"><div><h2>Traffic and candidate timeline</h2><div class="hint">Reported bytes per five-minute window; amber markers show candidate windows.</div></div><strong id="timelineRange"></strong></div><svg id="timeline" viewBox="0 0 900 235"></svg></section><section class="panel"><div class="panel-head"><div><h2>Telemetry sources</h2><div class="hint">Freshness, continuity, and safe model-update readiness.</div></div></div><div id="sources"></div><div class="footer-note" id="lastData"></div><div id="modelReadiness"></div></section></div>
 <div class="grid-3"><section class="panel"><div class="panel-head"><div><h2>Protocol mix</h2><div class="hint">Approximate flow-record distribution.</div></div></div><div id="protocol"></div></section><section class="panel"><div class="panel-head"><div><h2>Detector evidence</h2><div class="hint">Whether Isolation Forest, adaptive thresholds, or both identified unusual behavior.</div></div></div><div id="detector"></div></section><section class="panel"><div class="panel-head"><div><h2>Review priority</h2><div class="hint">Queue ordering based on evidence; never a verdict of compromise.</div></div></div><div id="severityChart"></div></section></div>
 <div class="grid-2"><section class="panel"><div class="panel-head"><div><h2>Interface observation points</h2><div class="hint">Traffic and alert attribution by switch ingress interface.</div></div></div><div class="bars" id="interfaces"></div></section><section class="panel"><div class="panel-head"><div><h2>Top talkers</h2><div class="hint">Sources ranked by reported bytes across retained scored windows.</div></div></div><div class="table"><table><thead><tr><th>Source</th><th>Traffic</th><th>Flows</th><th>Alerts</th></tr></thead><tbody id="talkers"></tbody></table></div></section></div>
 <section class="panel"><div class="panel-head"><div><h2>Correlated investigation queue</h2><div class="hint">Open a row for destination context, measurements, ownership, notes, and classification.</div></div><strong id="visibleAlerts"></strong></div><div class="toolbar"><input id="search" placeholder="Search source, behavior, exporter, interface, owner, or note"><select id="reviewFilter"><option value="open">Open queue</option><option value="all">All retained investigations</option><option value="new">New</option><option value="investigating">Investigating</option><option value="expected">Expected</option><option value="suspicious">Suspicious</option><option value="false_positive">False positive</option><option value="resolved">Resolved</option></select><select id="severity"><option value="">All review priorities</option><option value="high">Review first</option><option value="medium">Review</option><option value="low">Context</option></select><select id="detectorFilter"><option value="">All evidence types</option><option value="both">Isolation Forest + threshold</option><option value="model">Isolation Forest only</option><option value="rule">Threshold only</option></select><button id="exportCsv">Export visible CSV</button></div><div class="table"><table><thead><tr><th>Last observed</th><th>Workflow</th><th>Review priority</th><th>Observed behavior</th><th>Source</th><th>Ingress interface</th><th>5-minute periods</th><th>Detection evidence</th><th>Max threshold ratio</th></tr></thead><tbody id="alerts"></tbody></table></div></section><details class="panel"><summary><strong>What these technical terms mean</strong> <span class="hint">Open dashboard glossary</span></summary><div class="glossary-grid"><div class="term"><strong>Five-minute observation period</strong>All NetFlow records from one source, exporter, and ingress interface are aggregated into one fixed five-minute interval. Three periods means three separately detected intervals, not three packets or three attacks.</div><div class="term"><strong>Isolation Forest</strong>An unsupervised model that compares thirteen traffic features. It reports statistical rarity, not malicious intent or attack probability.</div><div class="term"><strong>Adaptive threshold</strong>A robust limit learned from baseline traffic using the larger of the 99.5th percentile and median plus six scaled median absolute deviations.</div><div class="term"><strong>Threshold ratio</strong>Observed measurement divided by its learned limit. 1.04× means 4% above the limit; 2.00× means twice the limit.</div><div class="term"><strong>Detector agreement</strong>Isolation Forest and at least one explicit threshold both identified unusual behavior. Agreement raises review priority but does not confirm compromise.</div><div class="term"><strong>Correlation</strong>Repeated detections for one source on one ingress interface are grouped to reduce duplicate operator work. Raw evidence remains available below.</div></div></details><details class="panel"><summary><strong>Raw five-minute candidate history</strong> <span class="hint" id="rawCount"></span></summary><div class="table"><table><thead><tr><th>Observation period</th><th>Review priority</th><th>Source</th><th>Ingress interface</th><th>Detection evidence</th><th>Technical trigger</th></tr></thead><tbody id="rawAlerts"></tbody></table></div></details><div class="footer-note">NetGuard analyzes NetFlow metadata, not packet payloads. Operator classifications are stored separately from detector evidence and never rewrite historical model or rule results.</div></main>
@@ -738,7 +823,8 @@ function showDetail(a){
 }
 async function saveReview(event){event.preventDefault();const state=document.querySelector('#saveState'),form=new FormData(event.currentTarget),payload={incident_id:activeIncident.incident_id,status:form.get('status'),analyst:form.get('analyst'),owner:form.get('owner'),classification_reason:form.get('reason'),note:form.get('note')};state.textContent='Saving…';try{const response=await fetch('review-api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!response.ok)throw Error(await response.text());activeIncident.review=await response.json();state.textContent='Saved';renderAlerts()}catch(error){state.textContent='Save failed: '+error.message}}
 function exportVisibleCsv(){const fields=['last_seen','status','priority','behavior','source_ip','interface','periods','detector','max_threshold_ratio','owner','analyst','classification_reason','note'],quote=v=>'"'+String(v??'').replaceAll('"','""')+'"',rows=visibleIncidents.map(a=>[a.last_seen,reviewStatus(a),priorityName(a),behaviorName(a),a.src_ip,a.interface_name||a.input_interface,a.window_count,detectorName(a),Number(a.rule_score||0).toFixed(2),a.review?.owner,a.review?.analyst,a.review?.classification_reason,a.review?.note]);const blob=new Blob([[fields,...rows].map(row=>row.map(quote).join(',')).join('\n')],{type:'text/csv'}),link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='netguard-investigations.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)}
-function render(s,a,i){const t=s.totals,collection=s.collection||{},operational=s.last_run?.status==='ok'&&collection.state==='healthy',review=s.review||{},stateText=collection.state==='degraded'?`Telemetry recovered · ${collection.gap_count} recent collection gap${collection.gap_count===1?'':'s'}`:collection.state==='stale'?'Telemetry stale · collector attention required':operational?'Telemetry operational':'Telemetry attention required';document.querySelector('#cards').innerHTML=[['Flow records',compact(t.flows),'retained scored metadata'],['Reported traffic',bytes(t.bytes),'exporter counters'],['Open investigations',compact(s.incidents.open??s.incidents.actionable),'after operator dispositions'],['Reviewed',compact(review.reviewed||0),(review.review_rate||0).toFixed(1)+'% of actionable queue'],['Raw candidate periods',compact(t.alerts),Number(t.alert_rate).toFixed(1)+'% of source periods'],['Observation points',compact(t.interfaces),'switch ingress interfaces']].map(x=>`<div class="card"><span>${x[0]}</span><strong>${x[1]}</strong><small>${x[2]}</small></div>`).join('');document.querySelector('#state').innerHTML=`<span class="${operational?'good':'bad'}">● ${esc(stateText)}</span>`;document.querySelector('#updated').textContent='Dashboard '+when(s.generated_at);refreshSeconds=s.refresh_seconds||300;nextRefresh=Date.now()+refreshSeconds*1000;document.querySelector('#sources').innerHTML=s.sources.map(x=>`<div class="source ${x.state}"><i class="dot"></i><div><strong>${esc(x.name)}</strong><div class="muted">${esc(x.latest_file)}</div></div><span>${x.gap_count?x.gap_count+' gap'+(x.gap_count===1?'':'s')+' · max '+Math.round(x.largest_gap_seconds/60)+'m':x.age_seconds==null?'no data':Math.round(x.age_seconds/60)+'m ago'}</span></div>`).join('')||'<div class="empty">No sources configured</div>';document.querySelector('#lastData').textContent=s.last_data_run?'Last data cycle: '+when(s.last_data_run.finished_at)+' · '+s.last_data_run.message:'No completed data cycle';renderTimeline(s.timeline);donut(document.querySelector('#protocol'),s.protocol,['#578bff','#35d4c3','#ffb64b','#68798b'],'flow records');donut(document.querySelector('#detector'),{'both detectors':s.detector.both,'Isolation Forest only':s.detector.model_only,'threshold only':s.detector.rule_only},['#ffb64b','#9a7cff','#578bff'],'candidate periods');donut(document.querySelector('#severityChart'),{'review first':s.severity.high||0,'review':s.severity.medium||0,'context':s.severity.low||0},['#ffb64b','#578bff','#68798b'],'candidate periods');bars(document.querySelector('#interfaces'),s.interfaces,x=>x.interface,x=>Number(x.bytes),x=>bytes(x.bytes));document.querySelector('#talkers').innerHTML=s.top_talkers.map(x=>`<tr><td>${esc(x.source_ip)}</td><td>${bytes(x.bytes)}</td><td>${compact(x.flows)}</td><td>${x.alerts}</td></tr>`).join('')||'<tr><td colspan="4" class="empty">Waiting for data</td></tr>';alertData=a;incidentData=i;renderAlerts()}
+function renderModelReadiness(r){const ready=Boolean(r.ready),continuous=Number(r.continuous_hours||0),required=Number(r.required_continuous_hours||192),progress=Math.min(100,100*continuous/required),blockers=(r.blockers||[]).map(x=>`<div>• ${esc(x)}</div>`).join('');document.querySelector('#modelReadiness').innerHTML=`<div class="explanation" style="margin-top:14px"><strong>${ready?'Challenger evaluation ready':'Model update safely waiting for data'}</strong><div class="muted">Continuous telemetry ${continuous.toFixed(1)} / ${required.toFixed(0)} hours · ${progress.toFixed(1)}%</div><div style="margin-top:7px">${ready?'Training and chronological holdout requirements are satisfied. Promotion still requires operator review.':blockers}</div></div>`}
+function render(s,a,i){const t=s.totals,collection=s.collection||{},operational=s.last_run?.status==='ok'&&collection.state==='healthy',review=s.review||{},stateText=collection.state==='degraded'?`Telemetry recovered · ${collection.gap_count} recent collection gap${collection.gap_count===1?'':'s'}`:collection.state==='stale'?'Telemetry stale · collector attention required':operational?'Telemetry operational':'Telemetry attention required';document.querySelector('#cards').innerHTML=[['Flow records',compact(t.flows),'retained scored metadata'],['Reported traffic',bytes(t.bytes),'exporter counters'],['Open investigations',compact(s.incidents.open??s.incidents.actionable),'after operator dispositions'],['Reviewed',compact(review.reviewed||0),(review.review_rate||0).toFixed(1)+'% of actionable queue'],['Raw candidate periods',compact(t.alerts),Number(t.alert_rate).toFixed(1)+'% of source periods'],['Observation points',compact(t.interfaces),'switch ingress interfaces']].map(x=>`<div class="card"><span>${x[0]}</span><strong>${x[1]}</strong><small>${x[2]}</small></div>`).join('');document.querySelector('#state').innerHTML=`<span class="${operational?'good':'bad'}">● ${esc(stateText)}</span>`;document.querySelector('#updated').textContent='Dashboard '+when(s.generated_at);refreshSeconds=s.refresh_seconds||300;nextRefresh=Date.now()+refreshSeconds*1000;document.querySelector('#sources').innerHTML=s.sources.map(x=>`<div class="source ${x.state}"><i class="dot"></i><div><strong>${esc(x.name)}</strong><div class="muted">${esc(x.latest_file)}</div></div><span>${x.gap_count?x.gap_count+' gap'+(x.gap_count===1?'':'s')+' · max '+Math.round(x.largest_gap_seconds/60)+'m':x.age_seconds==null?'no data':Math.round(x.age_seconds/60)+'m ago'}</span></div>`).join('')||'<div class="empty">No sources configured</div>';document.querySelector('#lastData').textContent=s.last_data_run?'Last data cycle: '+when(s.last_data_run.finished_at)+' · '+s.last_data_run.message:'No completed data cycle';renderModelReadiness(s.model_readiness||{});renderTimeline(s.timeline);donut(document.querySelector('#protocol'),s.protocol,['#578bff','#35d4c3','#ffb64b','#68798b'],'flow records');donut(document.querySelector('#detector'),{'both detectors':s.detector.both,'Isolation Forest only':s.detector.model_only,'threshold only':s.detector.rule_only},['#ffb64b','#9a7cff','#578bff'],'candidate periods');donut(document.querySelector('#severityChart'),{'review first':s.severity.high||0,'review':s.severity.medium||0,'context':s.severity.low||0},['#ffb64b','#578bff','#68798b'],'candidate periods');bars(document.querySelector('#interfaces'),s.interfaces,x=>x.interface,x=>Number(x.bytes),x=>bytes(x.bytes));document.querySelector('#talkers').innerHTML=s.top_talkers.map(x=>`<tr><td>${esc(x.source_ip)}</td><td>${bytes(x.bytes)}</td><td>${compact(x.flows)}</td><td>${x.alerts}</td></tr>`).join('')||'<tr><td colspan="4" class="empty">Waiting for data</td></tr>';alertData=a;incidentData=i;renderAlerts()}
 async function refresh(){try{const stamp=Date.now(),responses=await Promise.all([fetch('api/status.json?'+stamp),fetch('api/alerts.json?'+stamp),fetch('api/incidents.json?'+stamp),fetch('review-api/reviews?'+stamp)]);if(responses.some(r=>!r.ok))throw Error('API unavailable');const s=await responses[0].json(),a=await responses[1].json(),incidents=await responses[2].json(),reviews=await responses[3].json(),byId=Object.fromEntries(reviews.map(r=>[r.incident_id,r]));incidents.forEach(item=>{if(byId[item.incident_id])item.review=byId[item.incident_id]});const actionable=incidents.filter(item=>item.actionable),reviewed=actionable.filter(item=>reviewStatus(item)!=='new').length;s.incidents.open=actionable.filter(item=>!['expected','false_positive','resolved'].includes(reviewStatus(item))).length;s.review=s.review||{};s.review.reviewed=reviewed;s.review.review_rate=actionable.length?100*reviewed/actionable.length:0;render(s,a,incidents)}catch(e){document.querySelector('#state').innerHTML='<span class="bad">● Dashboard data unavailable</span>'}}
 document.querySelector('#search').addEventListener('input',renderAlerts);document.querySelector('#reviewFilter').addEventListener('change',renderAlerts);document.querySelector('#severity').addEventListener('change',renderAlerts);document.querySelector('#detectorFilter').addEventListener('change',renderAlerts);document.querySelector('#exportCsv').addEventListener('click',exportVisibleCsv);document.querySelector('#detailModal').addEventListener('click',e=>{if(e.target===e.currentTarget)e.currentTarget.close()});setInterval(()=>{const left=Math.max(0,Math.ceil((nextRefresh-Date.now())/1000));document.querySelector('#countdown').textContent=`Refresh in ${Math.floor(left/60)}:${String(left%60).padStart(2,'0')}`;if(left===0){nextRefresh=Date.now()+refreshSeconds*1000;refresh()}},1000);refresh();
 </script></body></html>"""

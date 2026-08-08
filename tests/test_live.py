@@ -62,7 +62,30 @@ def test_source_health_reports_recent_collection_gap(tmp_path: Path):
     assert status["collection"]["capture_gap_count"] == 1
     assert status["collection"]["data_gap_count"] == 1
     assert status["collection"]["gap_count"] == 2
+    assert status["model_readiness"]["ready"] is False
+    assert status["model_readiness"]["blockers"]
     assert "Telemetry recovered" in dashboard
+    assert "modelReadiness" in dashboard
+    store.close()
+
+
+def test_model_readiness_accepts_eight_continuous_days(tmp_path: Path):
+    timestamps = pd.date_range("2026-08-01", periods=8 * 24 * 12 + 2, freq="5min", tz="UTC")
+    scored = pd.DataFrame([
+        {"window_start": timestamp, "exporter_id": "switch-a", "input_interface": "23",
+         "src_ip": "10.0.0.1", "flow_count": 1, "total_bytes": 100}
+        for timestamp in timestamps
+    ])
+    store = LiveStore(tmp_path / "state.sqlite3")
+    store.add_windows(scored)
+
+    readiness = store.model_readiness()
+
+    assert readiness["ready"] is True
+    assert readiness["continuous_hours"] >= 192
+    assert readiness["clean_training_days"] >= 7
+    assert readiness["holdout_distinct_periods"] >= 144
+    assert readiness["blockers"] == []
     store.close()
 
 
