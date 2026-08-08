@@ -264,3 +264,50 @@ def test_candidate_lifecycle_requires_review_and_keeps_rollback(tmp_path: Path):
     promote_candidate(champion_path, candidate_path, rollback_path)
     assert rollback_path.read_bytes() == previous
     assert champion_path.read_bytes() == candidate_path.read_bytes()
+
+
+def test_candidate_lifecycle_rejects_temporally_degenerate_holdout(tmp_path: Path):
+    training_times = pd.date_range("2026-08-01", periods=36, freq="5min", tz="UTC")
+    holdout_time = pd.Timestamp("2026-08-01T06:00:00Z")
+    timestamps = list(training_times) + [holdout_time] * 30
+    rows = []
+    for index, timestamp in enumerate(timestamps):
+        row = {
+            "window_start": timestamp,
+            "exporter_id": "192.0.2.2",
+            "exporter_name": "switch-a",
+            "observation_domain_id": "1",
+            "input_interface": "25",
+            "src_ip": f"10.20.0.{index % 30 + 1}",
+        }
+        row.update(
+            {
+                column: float(index % 9 + offset + 1)
+                for offset, column in enumerate(FEATURE_COLUMNS)
+            }
+        )
+        rows.append(row)
+    features = pd.DataFrame(rows)
+    champion = train_detector(features.iloc[:30], contamination=0.03)
+    champion_path = tmp_path / "champion.joblib"
+    candidate_path = tmp_path / "candidate.joblib"
+    report_path = tmp_path / "candidate.json"
+    save_artifact(champion, champion_path)
+
+    store = LiveStore(tmp_path / "state.sqlite3")
+    store.add_windows(score_features(features, champion))
+    store.close()
+
+    with pytest.raises(ValueError, match="does not cover enough time"):
+        build_candidate(
+            tmp_path / "state.sqlite3",
+            champion_path,
+            candidate_path,
+            report_path,
+            minimum_training_days=0.05,
+            holdout_hours=2,
+            contamination=0.01,
+        )
+
+    assert not candidate_path.exists()
+    assert not report_path.exists()
