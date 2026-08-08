@@ -16,7 +16,7 @@ from netguard_ai.live import (
     source_health,
 )
 from netguard_ai.model import save_artifact, score_features, train_detector
-from netguard_ai.review_api import serve_review_api
+from netguard_ai.review_api import _route_path, serve_review_api
 
 
 def test_discover_closed_captures_ignores_current_and_metadata(tmp_path: Path):
@@ -137,6 +137,8 @@ def test_live_store_is_idempotent_and_publishes_dashboard(tmp_path: Path):
     assert "review-api/review" in dashboard
     assert "review-api/reviews" in dashboard
     assert "top_destination_ports" in dashboard
+    assert "join('\\n')" in dashboard
+    assert "join('\n')" not in dashboard
     assert stat.S_IMODE((public / "api/status.json").stat().st_mode) == 0o640
     assert stat.S_IMODE((public / "api/alerts.json").stat().st_mode) == 0o640
     assert stat.S_IMODE((public / "api/incidents.json").stat().st_mode) == 0o640
@@ -205,6 +207,11 @@ def test_review_validation_rejects_unknown_status(tmp_path: Path):
 def test_review_api_rejects_non_loopback_binding(tmp_path: Path):
     with pytest.raises(ValueError, match="loopback"):
         serve_review_api(tmp_path / "state.sqlite3", host="0.0.0.0", port=0)
+
+
+def test_review_api_route_ignores_cache_busting_query():
+    assert _route_path("/reviews?1723456789") == "/reviews"
+    assert _route_path("/health/?probe=1") == "/health"
 
 
 def test_live_store_prunes_expired_history(tmp_path: Path):

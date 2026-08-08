@@ -6,8 +6,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .live import LiveStore, REVIEW_STATUSES
+
+
+def _route_path(target: str) -> str:
+    return urlsplit(target).path.rstrip("/") or "/"
 
 
 class ReviewHandler(BaseHTTPRequestHandler):
@@ -24,10 +29,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib handler contract
-        if self.path.rstrip("/") == "/health":
+        path = _route_path(self.path)
+        if path == "/health":
             self._json(200, {"status": "ok"})
             return
-        if self.path.rstrip("/") != "/reviews":
+        if path != "/reviews":
             self._json(404, {"error": "not found"})
             return
         store = LiveStore(self.database)
@@ -37,7 +43,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             store.close()
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib handler contract
-        if self.path.rstrip("/") != "/review":
+        if _route_path(self.path) != "/review":
             self._json(404, {"error": "not found"})
             return
         try:
