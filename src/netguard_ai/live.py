@@ -71,19 +71,13 @@ def discover_closed_captures(directories: Iterable[str | Path]) -> list[Path]:
     return sorted(captures, key=lambda path: (path.stat().st_mtime_ns, str(path)))
 
 
-def capture_continuity(
-    captures: Iterable[Path], *, lookback_hours: float = 24, expected_interval_seconds: int = 300
+def timestamp_continuity(
+    timestamps: Iterable[datetime], *, lookback_hours: float = 24,
+    expected_interval_seconds: int = 300
 ) -> dict[str, Any]:
-    """Summarize missing collector intervals using timestamps embedded in NfSen filenames."""
-    timestamps = []
-    for capture in captures:
-        try:
-            value = capture.name.removeprefix(CAPTURE_PREFIX)
-            timestamps.append(datetime.strptime(value, "%Y%m%d%H%M").replace(tzinfo=timezone.utc))
-        except ValueError:
-            continue
-    timestamps = sorted(set(timestamps))
-    if not timestamps:
+    """Summarize missing intervals across a recent sequence of timestamps."""
+    ordered = sorted(set(timestamps))
+    if not ordered:
         return {
             "continuity_state": "insufficient",
             "gap_count": 0,
@@ -91,8 +85,8 @@ def capture_continuity(
             "last_gap_start": None,
             "last_gap_end": None,
         }
-    cutoff = timestamps[-1] - timedelta(hours=lookback_hours)
-    recent = [timestamp for timestamp in timestamps if timestamp >= cutoff]
+    cutoff = ordered[-1] - timedelta(hours=lookback_hours)
+    recent = [timestamp for timestamp in ordered if timestamp >= cutoff]
     gaps = [
         (left, right, int((right - left).total_seconds()) - expected_interval_seconds)
         for left, right in zip(recent, recent[1:])
@@ -107,6 +101,24 @@ def capture_continuity(
         "last_gap_start": latest_gap[0].isoformat() if latest_gap else None,
         "last_gap_end": latest_gap[1].isoformat() if latest_gap else None,
     }
+
+
+def capture_continuity(
+    captures: Iterable[Path], *, lookback_hours: float = 24, expected_interval_seconds: int = 300
+) -> dict[str, Any]:
+    """Summarize missing collector intervals using timestamps embedded in NfSen filenames."""
+    timestamps = []
+    for capture in captures:
+        try:
+            value = capture.name.removeprefix(CAPTURE_PREFIX)
+            timestamps.append(datetime.strptime(value, "%Y%m%d%H%M").replace(tzinfo=timezone.utc))
+        except ValueError:
+            continue
+    return timestamp_continuity(
+        timestamps,
+        lookback_hours=lookback_hours,
+        expected_interval_seconds=expected_interval_seconds,
+    )
 
 
 def _json_value(value: Any) -> Any:
@@ -343,6 +355,12 @@ class LiveStore:
             """SELECT window_start, SUM(total_bytes) bytes, SUM(combined_alert) alerts
             FROM windows GROUP BY window_start ORDER BY window_start DESC LIMIT 96"""
         ).fetchall()
+        scored_time_rows = self.connection.execute(
+            "SELECT DISTINCT window_start FROM windows ORDER BY window_start"
+        ).fetchall()
+        scored_continuity = timestamp_continuity(
+            datetime.fromisoformat(row["window_start"]) for row in scored_time_rows
+        )
         alert_rows = self.connection.execute(
             "SELECT details_json FROM windows WHERE combined_alert=1 ORDER BY window_start DESC LIMIT 500"
         ).fetchall()
@@ -426,14 +444,25 @@ class LiveStore:
             "collection": {
                 "state": (
                     "stale" if any(item["state"] == "stale" for item in source_health)
-                    else "degraded" if any(item["state"] == "degraded" for item in source_health)
+                    else "degraded" if (
+                        any(item["state"] == "degraded" for item in source_health)
+                        or scored_continuity["continuity_state"] == "gapped"
+                    )
                     else "healthy"
                 ),
-                "gap_count": sum(int(item.get("gap_count") or 0) for item in source_health),
-                "largest_gap_seconds": max(
-                    (int(item.get("largest_gap_seconds") or 0) for item in source_health),
-                    default=0,
+                "capture_gap_count": sum(
+                    int(item.get("gap_count") or 0) for item in source_health
                 ),
+                "data_gap_count": scored_continuity["gap_count"],
+                "gap_count": (
+                    sum(int(item.get("gap_count") or 0) for item in source_health)
+                    + scored_continuity["gap_count"]
+                ),
+                "largest_gap_seconds": max(
+                    [int(item.get("largest_gap_seconds") or 0) for item in source_health]
+                    + [int(scored_continuity["largest_gap_seconds"])],
+                ),
+                "data_continuity": scored_continuity,
             },
             "severity": {row["severity"]: row["count"] for row in severity_rows},
             "timeline": [dict(row) for row in reversed(timeline_rows)],

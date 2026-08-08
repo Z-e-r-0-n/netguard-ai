@@ -46,12 +46,22 @@ def test_source_health_reports_recent_collection_gap(tmp_path: Path):
     assert health["last_gap_end"].endswith("12:20:00+00:00")
 
     store = LiveStore(tmp_path / "state.sqlite3")
+    store.add_windows(pd.DataFrame([
+        {"window_start": pd.Timestamp("2026-08-08T12:00:00Z"), "exporter_id": "switch-a",
+         "input_interface": "23", "src_ip": "10.0.0.1", "flow_count": 1,
+         "total_bytes": 100},
+        {"window_start": pd.Timestamp("2026-08-08T12:20:00Z"), "exporter_id": "switch-a",
+         "input_interface": "23", "src_ip": "10.0.0.1", "flow_count": 1,
+         "total_bytes": 100},
+    ]))
     public = tmp_path / "public"
     publish_dashboard(store, public, [tmp_path])
     status = json.loads((public / "api/status.json").read_text())
     dashboard = (public / "index.html").read_text()
     assert status["collection"]["state"] == "degraded"
-    assert status["collection"]["gap_count"] == 1
+    assert status["collection"]["capture_gap_count"] == 1
+    assert status["collection"]["data_gap_count"] == 1
+    assert status["collection"]["gap_count"] == 2
     assert "Telemetry recovered" in dashboard
     store.close()
 
