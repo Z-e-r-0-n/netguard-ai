@@ -17,6 +17,7 @@ or perform automated response actions.
 - a searchable self-contained report plus a five-minute operational dashboard;
 - persistent, idempotent SQLite alert history and static JSON status/alert endpoints;
 - correlation of recurring candidate windows into a smaller promoted investigation queue;
+- destination/port evidence drill-down plus durable analyst ownership, notes, and dispositions;
 - optional deterministic IP pseudonymization;
 - independent attribution and summaries for multiple switch exporters;
 - optional inventory enrichment with site, device role, interface, VLAN, neighbor,
@@ -202,7 +203,8 @@ The `live-cycle` command then discovers only unprocessed closed files, scores th
 retains alert history in SQLite, and publishes an Apache-ready dashboard plus JSON APIs.
 It is designed to run from the included systemd timer rather than a resident web
 application. See [Live operations](docs/LIVE_OPERATIONS.md) for deployment and recovery
-details.
+details. For the guarded collector upgrade, backup, verification, browser check, and
+acceptance record, follow [the NetPC integration gate](docs/NETPC_INTEGRATION.md).
 
 When exporter clocks are not yet synchronized, live operation defaults to collector
 receive time. This keeps fresh records in the correct five-minute window without

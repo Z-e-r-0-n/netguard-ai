@@ -18,6 +18,7 @@ from .live import LiveStore, discover_closed_captures, publish_dashboard, utc_no
 from .model import load_artifact, save_artifact, score_features, train_detector
 from .nfdump import convert_file
 from .report import write_report
+from .review_api import serve_review_api
 from .schema import normalize_flows, read_flows
 
 
@@ -183,6 +184,22 @@ def command_promote_candidate(args: argparse.Namespace) -> None:
     promote_candidate(args.champion, args.candidate, args.rollback)
     print(f"Promoted {args.candidate} to {args.champion}")
     print(f"Previous champion retained at {args.rollback}")
+
+
+def command_review_incident(args: argparse.Namespace) -> None:
+    store = LiveStore(args.database)
+    try:
+        review = store.save_review(
+            args.incident_id, args.status, analyst=args.analyst, owner=args.owner,
+            classification_reason=args.reason, note=args.note,
+        )
+    finally:
+        store.close()
+    print(json.dumps(review, indent=2))
+
+
+def command_serve_review_api(args: argparse.Namespace) -> None:
+    serve_review_api(args.database, args.host, args.port)
 
 
 def command_nfdump_pipeline(args: argparse.Namespace) -> None:
@@ -454,6 +471,29 @@ def build_parser() -> argparse.ArgumentParser:
     promote.add_argument("--candidate", default="var/live/netguard_candidate.joblib")
     promote.add_argument("--rollback", default="var/live/netguard_model.previous.joblib")
     promote.set_defaults(func=command_promote_candidate)
+
+    review = sub.add_parser(
+        "review-incident", help="persist analyst classification and notes for an incident"
+    )
+    review.add_argument("--database", default="var/live/netguard.sqlite3")
+    review.add_argument("--incident-id", required=True)
+    review.add_argument(
+        "--status", required=True,
+        choices=["new", "investigating", "expected", "suspicious", "false_positive", "resolved"],
+    )
+    review.add_argument("--analyst", default="")
+    review.add_argument("--owner", default="")
+    review.add_argument("--reason", default="")
+    review.add_argument("--note", default="")
+    review.set_defaults(func=command_review_incident)
+
+    review_api = sub.add_parser(
+        "serve-review-api", help="serve the localhost-only analyst feedback endpoint"
+    )
+    review_api.add_argument("--database", default="var/live/netguard.sqlite3")
+    review_api.add_argument("--host", default="127.0.0.1")
+    review_api.add_argument("--port", type=int, default=8765)
+    review_api.set_defaults(func=command_serve_review_api)
 
     nfdump_pipeline = sub.add_parser(
         "run-nfdump-pipeline",

@@ -13,6 +13,8 @@ Cisco exporter -> nfcapd/NfSen -> closed five-minute files
                               |             |
                               v             v
                          SQLite history   static JSON/HTML -> Apache
+                              ^                              |
+                              | analyst review API <---------+
 ```
 
 ## Published resources
@@ -22,10 +24,13 @@ With the default deployment paths, Apache serves:
 - `/netguard/`: live operational dashboard;
 - `/netguard/api/status.json`: collector health, run status, totals, and timeline; and
 - `/netguard/api/alerts.json`: up to 500 recent raw candidate windows; and
-- `/netguard/api/incidents.json`: correlated operator-facing incidents.
+- `/netguard/api/incidents.json`: correlated operator-facing incidents; and
+- `/netguard/review-api/`: a localhost-only endpoint for analyst dispositions and notes.
 
 The browser refreshes every five minutes. Publishing is atomic, so a browser never reads
-partially written JSON.
+partially written JSON. The investigation drawer shows the top destination addresses and
+destination ports retained for newly processed periods. Older stored periods remain valid,
+but cannot gain destination detail that was not saved when they were first processed.
 
 The supplied Apache policy permits local requests only because the output contains
 internal addresses and alert context. From an authorized workstation, open an SSH
@@ -75,18 +80,32 @@ published dashboard directories.
 ```bash
 sudo install -m 0644 ops/netguard-live.service /etc/systemd/system/
 sudo install -m 0644 ops/netguard-live.timer /etc/systemd/system/
+sudo install -m 0644 ops/netguard-review.service /etc/systemd/system/
 sudo install -o root -g www-data -m 0640 \
   ops/netguard.env.example /etc/netguard-ai/netguard.env
 sudo install -m 0644 ops/netguard-apache.conf /etc/apache2/conf-available/netguard.conf
+sudo a2enmod proxy proxy_http
 sudo a2enconf netguard
 sudo systemctl reload apache2
 sudo systemctl daemon-reload
+sudo systemctl enable --now netguard-review.service
 sudo systemctl enable --now netguard-live.timer
 ```
 
 Edit `/etc/netguard-ai/netguard.env` before starting the service. Set the capture
 directory to the selected NfSen source and set the timezone used for timezone-less
 collector timestamps.
+
+For an existing collector, prefer the snapshot-first release script from a clean staging
+checkout:
+
+```bash
+sudo ./ops/deploy-netpc-upgrade
+```
+
+It creates a consistent backup, validates Apache before reload, starts one live cycle,
+and runs `ops/netguard-verify`. Follow the full acceptance and rollback procedure in
+[`NETPC_INTEGRATION.md`](NETPC_INTEGRATION.md).
 
 Operational checks:
 
@@ -95,6 +114,8 @@ systemctl list-timers netguard-live.timer
 sudo systemctl start netguard-live.service
 systemctl status netguard-live.service --no-pager
 journalctl -u netguard-live.service -n 100 --no-pager
+systemctl status netguard-review.service --no-pager
+curl -s http://127.0.0.1:8765/health
 ```
 
 The SQLite primary key is derived from the exporter, domain, interface, source address,
@@ -115,6 +136,13 @@ review when at least one of these is true:
 This controls repetitive review load without changing the Isolation Forest, changing
 rule thresholds, or deleting raw candidate history. Correlation is triage logic, not an
 additional claim that an attack occurred.
+
+Open an investigation to assign an owner and classify it as `new`, `investigating`,
+`expected`, `suspicious`, `false positive`, or `resolved`. These decisions are durable
+SQLite records and are deliberately separate from the immutable detector evidence. The
+default queue hides expected, false-positive, and resolved items; filters and CSV export
+make the full history available. Feedback therefore improves operational triage
+immediately, while model changes still use the reviewed champion/challenger process below.
 
 ## Controlled model improvement
 

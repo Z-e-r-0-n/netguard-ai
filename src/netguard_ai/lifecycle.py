@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -66,6 +67,19 @@ def build_candidate(
         )
     if len(holdout) < 20:
         raise ValueError("The chronological holdout contains fewer than 20 windows.")
+    holdout_periods = holdout["window_start"].nunique()
+    holdout_span_hours = (
+        holdout["window_start"].max() - holdout["window_start"].min()
+    ).total_seconds() / 3600
+    minimum_span_hours = holdout_hours * 0.8
+    minimum_periods = max(2, math.ceil(holdout_hours * 12 * 0.5))
+    if holdout_span_hours < minimum_span_hours or holdout_periods < minimum_periods:
+        raise ValueError(
+            "The chronological holdout does not cover enough time: "
+            f"{holdout_span_hours:.2f} hours across {holdout_periods} distinct five-minute "
+            f"periods; require at least {minimum_span_hours:.2f} hours and "
+            f"{minimum_periods} periods. Check for collection gaps before retraining."
+        )
 
     champion = load_artifact(champion_path)
     candidate = train_detector(clean, contamination=contamination, random_state=seed)
@@ -102,6 +116,8 @@ def build_candidate(
         },
         "holdout": {
             "windows": int(len(holdout)),
+            "distinct_periods": int(holdout_periods),
+            "span_hours": holdout_span_hours,
             "start": holdout["window_start"].min().isoformat(),
             "end": holdout["window_start"].max().isoformat(),
         },

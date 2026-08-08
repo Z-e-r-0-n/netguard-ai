@@ -1,0 +1,21 @@
+[Unit]
+Description=NetGuard AI localhost analyst feedback API
+After=network.target
+ConditionPathExists=/var/lib/netguard-ai/netguard.sqlite3
+
+[Service]
+Type=simple
+User=netflow
+Group=www-data
+WorkingDirectory=/opt/netguard-ai
+ExecStart=/opt/netguard-ai/.venv/bin/netguard-ai serve-review-api --database /var/lib/netguard-ai/netguard.sqlite3 --host 127.0.0.1 --port 8765
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/netguard-ai
+
+[Install]
+WantedBy=multi-user.target
